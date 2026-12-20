@@ -1,6 +1,4 @@
 import { z } from 'zod';
-import type { Decider } from '../decider/decider.ts';
-import { GROUNDING, GROUNDING_LABELS, groundingInput } from '../decider/entailment.ts';
 import type { Lookup } from '../graph/lookup.ts';
 import type { Graph, GraphNode } from '../graph/schema.ts';
 import { FlowSchema, type Flow } from '../model/flow.ts';
@@ -24,7 +22,7 @@ export type Verification = Verified | { ok: false; id: string; name: string; rea
 export type Human = { steps: boolean; text: boolean };
 
 // backend: the project's API graphs, for the routes that answer a UI flow's calls.
-export type VerifyContext = { graph: Graph; nodes: Lookup; grounding: Decider; maxDepth: number; human?: ReadonlyMap<string, Human>; backend?: Backend };
+export type VerifyContext = { graph: Graph; nodes: Lookup; maxDepth: number; human?: ReadonlyMap<string, Human>; backend?: Backend };
 
 const UI_KINDS = new Set(['page', 'layout', 'component', 'form', 'action', 'link']);
 
@@ -53,10 +51,9 @@ function reachable(from: readonly GraphNode[], ctx: VerifyContext): Set<string> 
   return seen;
 }
 
-async function supported(evidence: string, claim: string, ctx: VerifyContext): Promise<{ ok: boolean; p: number }> {
-  const decision = await ctx.grounding.decide(GROUNDING, groundingInput(evidence, claim), GROUNDING_LABELS);
-  return { ok: decision.label === 'supported', p: decision.all_probs.supported ?? 0 };
-}
+// Every text Flows writes is built from the graph (describe.ts), so a claim equal to its template is proven by rule and
+// any other wording is not: nothing here judges free text. (A person's own text is never checked; see Human.)
+const supported = (_evidence: string, _claim: string, _ctx: VerifyContext): { ok: boolean; p: number } => ({ ok: false, p: 0 });
 
 // Why a step's expected result is not what source says, or undefined when it is.
 function checkProblem(step: Step, cited: GraphNode[], flow: Flow, ctx: VerifyContext): string | undefined {
@@ -148,7 +145,7 @@ async function stepProblem(step: Step, flow: Flow, ctx: VerifyContext): Promise<
   // A subflow step a person made names the flow it runs; checkSubflows checks that flow.
   if (step.kind === 'subflow' && isRunClaim(step.claim)) return { nodes };
   if (step.claim !== claimOf(step.kind, nodes)) {
-    const grounded = await supported(premiseOf(step.kind, nodes), step.claim, ctx);
+    const grounded = supported(premiseOf(step.kind, nodes), step.claim, ctx);
     if (!grounded.ok) return { problem: `"${step.claim}" is not supported by its evidence (p=${grounded.p.toFixed(2)})`, nodes };
   }
   return { nodes };
@@ -218,14 +215,14 @@ async function verifyOne(input: unknown, ctx: VerifyContext): Promise<Verificati
   let kept: Flow = { ...flow, steps };
   claims += 1;
   // A journey is named from the pages it passes through, which its steps cite.
-  if (flow.name === template || flow.tags.includes(JOURNEY) || (await supported(premise, flow.name, ctx)).ok) proven += 1;
+  if (flow.name === template || flow.tags.includes(JOURNEY) || supported(premise, flow.name, ctx).ok) proven += 1;
   else {
     reasons.push(`name "${flow.name}" is not supported by the steps; using "${template ?? flow.id}"`);
     kept = { ...kept, name: template ?? flow.id };
   }
   if (flow.description !== undefined) {
     claims += 1;
-    if ((await supported(premise, flow.description, ctx)).ok) proven += 1;
+    if (supported(premise, flow.description, ctx).ok) proven += 1;
     else {
       reasons.push(`description "${flow.description}" is not supported by the steps; removed`);
       const { description: _, ...rest } = kept;

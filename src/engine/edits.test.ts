@@ -1,5 +1,5 @@
 // PLAN.md Phase 5: a person's edits survive every rescan, their own steps are reported on but never dropped, and
-// their verdicts stand.
+// 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,17 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addRepo, categories } from '../config/project.ts';
-import type { Decider } from '../decider/decider.ts';
 import type { Graph } from '../graph/schema.ts';
 import { scanRepo } from '../ingest/pipeline.ts';
 import type { Flow } from '../model/flow.ts';
-import { addRule, loadRules, now, rulesFile } from '../rules/learned.ts';
 import { tempProject } from '../shared/testing/project.ts';
-import { MemoryTraceSink } from '../trace/sink.ts';
 import { runClaim } from './describe.ts';
 import { editsFile, loadEdits, saveAdded, saveOverride } from './edits.ts';
-import { refreshFlows, verdictsOf, type EngineDeps } from './engine.ts';
-import { OptionalLlm } from './llm.ts';
+import { refreshFlows, type EngineDeps } from './engine.ts';
 import type { FlowSet } from './store.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'flows-edits-'));
@@ -31,16 +27,7 @@ async function setup(name: string) {
   const repo = project.config.repos[0];
   const { graph } = await scanRepo(project, repo);
   assert.ok(graph);
-  const answer = (label: string) => ({ label, prob: 1, all_probs: { [label]: 1 }, version: 'stub' });
-  const deps: EngineDeps = {
-    decider: { decide: async (task) => answer(task === 'destructive-risk' ? 'safe' : 'unknown') },
-    grounding: { decide: async () => answer('unsupported') } satisfies Decider,
-    llm: new OptionalLlm(undefined, join(tmp, `${name}-llm.json`), () => {}),
-    trace: new MemoryTraceSink(),
-    categories: categories(project.config),
-    categoryLabels: [],
-    config: project.config.engine,
-  };
+  const deps: EngineDeps = { categories: categories(project.config), config: project.config.engine };
   const scan = () => refreshFlows(project, repo, graph as Graph, deps);
   return { dir, scan, first: await scan() };
 }
@@ -90,14 +77,6 @@ test('an added flow keeps its own name, and its subflow step may run any flow of
   assert.equal(loadEdits(dir).added.length, 1);
 });
 
-test('a "never" verdict rejects the flow at every scan', async () => {
-  const { dir, scan } = await setup('never');
-  addRule(dir, { type: 'feedback', flow: 'ui-e68b64da', kind: 'never', added: now() });
-  const set = await scan();
-  assert.deepEqual([flowIn(set, 'ui-e68b64da').status, flowIn(set, 'ui-e68b64da').enabled], ['rejected', false]);
-  assert.ok(set.reasons['ui-e68b64da'].includes('a reviewer said never to suggest it again'));
-});
-
 // Two people review on their own branches; git's union merge keeps both sides' lines, ours first, whatever their times.
 test('after a union merge, both people\'s edits to one flow stay and the later one wins a field both set', () => {
   const dir = join(tmp, 'merged');
@@ -112,9 +91,4 @@ test('after a union merge, both people\'s edits to one flow stay and the later o
   assert.deepEqual({ name, priority, tags, version }, { name: 'Bob', priority: 'high', tags: ['smoke'], version: 3 });
   assert.equal(saveOverride(dir, 'ui-1', { enabled: false }, 3).version, 4);
 
-  const verdict = (kind: string, added: string) => line({ type: 'feedback', flow: 'ui-1', kind, added });
-  writeFileSync(rulesFile(dir), verdict('wrong', '2026-10-26T11:00:00.000Z') + verdict('correct', '2026-10-26T10:00:00.000Z'));
-  assert.equal(verdictsOf(loadRules(dir)).get('ui-1'), 'wrong', 'the later verdict wins');
-  addRule(dir, { type: 'exclude', node: 'api:route:GET /health', added: now() });
-  assert.equal(readFileSync(join(dir, '.flows', '.gitattributes'), 'utf8'), '*.jsonl merge=union\n');
 });

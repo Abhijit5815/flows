@@ -7,7 +7,7 @@ export type JudgeInput = {
   proven: number;
   unreachable: string | undefined; // why the flow can't be reached, if it can't
   destructive: Flow['destructive'];
-  verdict: Verdict | undefined; // a reviewer's, from the repo's rules
+  verdict?: Verdict | undefined; // a reviewer's, from the repo's rules
   sourceOnlyWeight: number;
   seen?: boolean; // the live app showed every step (Phase 3 cross-check)
 };

@@ -1,56 +1,21 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createInterface } from 'node:readline/promises';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { ADAPTERS, adapterFor } from '../adapters/registry.ts';
-import { addRepo, categories, configFile, defaultStorageDir, findRepo, initProject, loadProject, LoginNameSchema, projectDataDir, setFramework, setLlm, storageDir, threshold, type Project, type Repo } from '../config/project.ts';
-import { createDecider, createGrounding } from '../decider/create.ts';
-import { DeciderV1 } from '../decider/decider.ts';
-import { drift, evaluateTask, MIN_OVERRIDES } from '../decider/eval.ts';
-import { loadBuiltInTasks } from '../decider/task.ts';
-import { CATALOGUE, catalogueEntry } from '../embeddings/catalogue.ts';
-import { createEmbeddingProvider } from '../embeddings/create.ts';
-import { ensureModelFiles, modelDir } from '../embeddings/download.ts';
-import { NLI_MODEL } from '../decider/entailment.ts';
-import { launchBrowser } from '../live/browser.ts';
-import { refreshFlows, verdictsOf, type EngineDeps } from '../engine/engine.ts';
+import { addRepo, categories, initProject, loadProject, LoginNameSchema, type Project, type Repo } from '../config/project.ts';
+import { refreshFlows, type EngineDeps } from '../engine/engine.ts';
 import { exportFlows } from '../engine/export.ts';
-import { qaFlows } from '../engine/qa.ts';
-import { learnedExamples, withLearned } from '../engine/learning.ts';
-import { OptionalLlm } from '../engine/llm.ts';
-import { loadFlows, saveFlows, type FlowSet } from '../engine/store.ts';
+import { loadFlows, type FlowSet } from '../engine/store.ts';
 import { stepDetails, stepLine } from '../engine/views.ts';
 import { NO_ROUTE, STALE } from '../model/tags.ts';
 import type { Graph } from '../graph/schema.ts';
-import { loadGraph, repoFile } from '../graph/store.ts';
-import { stackOf } from '../ingest/detect.ts';
-import { evaluate, loadKeys, type Score } from '../ingest/eval.ts';
-import { listFiles } from '../ingest/files.ts';
-import { isSource } from '../ingest/match.ts';
-import { CoverageSchema, scanRepo } from '../ingest/pipeline.ts';
-import { checksOf, loadChecks, saveChecks, verifyLocators } from '../live/locators.ts';
-import { envCredentials, loginByHand, sessionFile } from '../live/login.ts';
-import { requireTestHost } from '../live/writes.ts';
-import { runApiFlows, summary } from '../run/api-runner.ts';
+import { loadGraph } from '../graph/store.ts';
+import { scanRepo } from '../ingest/pipeline.ts';
+import { loginByHand, sessionFile } from '../live/login.ts';
 import { planOf } from '../engine/plan.ts';
 import { runAgent } from '../agent/session.ts';
-import { createdIn } from '../live/ledger.ts';
-import { runReset } from '../live/writes.ts';
-import { loadRuns, runDir } from '../live/run.ts';
-import { crossCheckLines, runLines } from '../live/report.ts';
-import { exploreProject, walkInInspector } from '../live/walk.ts';
-import { answerJob, loadJobs } from '../llm/assistant.ts';
-import { createGateway } from '../llm/create.ts';
-import { draftRule } from '../rules/draft.ts';
-import { addRule, loadRules, rulesFile, now } from '../rules/learned.ts';
-import { proposeRule } from '../rules/propose.ts';
 import { FlowsError } from '../shared/errors.ts';
-import { readCache, writeJsonAtomic } from '../shared/json-file.ts';
-import type { TraceEvent } from '../trace/event.ts';
-import { costs, priceOf, type RunCost } from '../trace/cost.ts';
-import { JsonlTraceSink, MemoryTraceSink, readTrace, RUN, traceFile } from '../trace/sink.ts';
+import { writeJsonAtomic } from '../shared/json-file.ts';
 import { startUi } from '../ui/server.ts';
 
 const USAGE = `usage: flows <command> [--project <dir>]
@@ -111,35 +76,7 @@ const { values, positionals } = parsed;
 
 const root = resolve(values.project);
 
-// Download progress on stderr, one line per tenth of each file.
-function progress(): (file: string, received: number, total: number) => void {
-  let shown = -1;
-  return (file, received, total) => {
-    const tenth = Math.floor((received / total) * 10);
-    if (tenth !== shown) process.stderr.write(`downloading ${file} ${tenth * 10}%\n`);
-    shown = tenth === 10 ? -1 : tenth;
-  };
-}
-
-const jobsFile = (project: Project): string => join(projectDataDir(project), 'jobs.json');
-
-function engineDeps(project: Project, embedder: ReturnType<typeof createEmbeddingProvider>): EngineDeps {
-  const trace = new JsonlTraceSink(traceFile(projectDataDir(project)));
-  return {
-    decider: createDecider(project, progress(), embedder, withLearned(loadBuiltInTasks(), learnedExamples(project))),
-    grounding: createGrounding(project, progress()),
-    llm: new OptionalLlm(
-      createGateway(project.config.llm, trace, jobsFile(project)),
-      join(projectDataDir(project), 'llm-cache.json'),
-      (reason) => console.log(`  the LLM is off for the rest of this scan, so names and unknown categories come from source: ${reason}`),
-      join(project.root, '.flows', 'answers.jsonl'),
-    ),
-    trace,
-    categories: categories(project.config),
-    categoryLabels: loadBuiltInTasks().find((task) => task.task === 'flow-category')?.labels ?? [],
-    config: project.config.engine,
-  };
-}
+const engineDeps = (project: Project): EngineDeps => ({ categories: categories(project.config), config: project.config.engine });
 
 // What this scan found against the last one: the commit, and the flows that are new, changed or renamed.
 function sinceLines(set: FlowSet): string[] {
@@ -156,7 +93,7 @@ function sinceLines(set: FlowSet): string[] {
 function flowSummary(set: FlowSet): string {
   const count = (status: string) => set.flows.filter((flow) => flow.status === status).length;
   const held = set.flows.filter((flow) => flow.destructive !== 'no' && !flow.enabled && flow.status !== 'rejected').length;
-  const statuses = [...(set.runs.length > 0 ? ['confirmed', 'observed-only'] : []), 'verified', 'unverified', 'unreachable', 'rejected'];
+  const statuses = ['verified', 'unverified', 'unreachable', 'rejected'];
   return `  flows: ${set.flows.length} (${statuses.map((status) => `${count(status)} ${status}`).join(', ')}), ${set.rejected.length} candidates rejected, ${held} held for review (destructive or unsure); see "flows show flows"`;
 }
 
@@ -167,13 +104,11 @@ function withRepos(project: Project): Project {
 }
 
 async function scanAll(project: Project): Promise<void> {
-  const embedder = createEmbeddingProvider(project.config.embedder, join(storageDir(project), 'models'), progress());
-  const engine = engineDeps(project, embedder);
-  const { min_similarity: minSimilarity, limit } = project.config.possibly_missed;
+  const engine = engineDeps(project);
   // Every graph first, then the flows: a web repo's calls are linked to the routes of this scan's API graphs.
   const scanned: { repo: Repo; graph: Graph }[] = [];
   for (const repo of project.config.repos) {
-    const { stack, graph, coverage, ms } = await scanRepo(project, repo, { embedder, possiblyMissed: { minSimilarity, limit } });
+    const { stack, graph, coverage, ms } = await scanRepo(project, repo);
     console.log(`${repo.role}  ${repo.path}  ${stack.framework ?? 'unknown framework'}${stack.version ? ` ${stack.version}` : ''}  (${ms.toFixed(0)} ms)`);
     if (graph === undefined) {
       console.log('  no adapter fits this repo, so there is no graph');
@@ -204,86 +139,6 @@ async function scanAll(project: Project): Promise<void> {
   }
 }
 
-
-// PLAN.md Phase 7 setup: download the models ahead of time (some coding assistants block the network in their
-// sandbox), checksummed, and say whether the explorer has a browser to drive. Works with or without a project.
-// Models a local server already has: Ollama and LM Studio on their usual ports. Nothing found is a normal answer.
-async function localModels(): Promise<{ base_url: string; model: string }[]> {
-  const servers = [
-    { base_url: 'http://localhost:11434/v1', url: 'http://localhost:11434/api/tags', names: (j: any) => (j.models ?? []).map((m: any) => m.name) },
-    { base_url: 'http://localhost:1234/v1', url: 'http://localhost:1234/v1/models', names: (j: any) => (j.data ?? []).map((m: any) => m.id) },
-  ];
-  const found = await Promise.all(servers.map(async (server) => {
-    try {
-      const response = await fetch(server.url, { signal: AbortSignal.timeout(1500) });
-      return (server.names(await response.json()) as string[]).map((model) => ({ base_url: server.base_url, model }));
-    } catch {
-      return [];
-    }
-  }));
-  return found.flat();
-}
-
-// First run on a terminal: which LLM, then the repos. Keys are never asked for, only the variable that holds them.
-// Without an answer the config keeps its default, which may not exist on this machine; the review page can change it later.
-async function askFirstRun(project: Project): Promise<{ project: Project; setup: boolean }> {
-  let setUp = false;
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const ask = async (question: string, fallback = ''): Promise<string> => (await rl.question(fallback ? `${question} [${fallback}] ` : `${question} `)).trim() || fallback;
-  try {
-    const local = await localModels();
-    const options: { label: string; llm: () => Promise<object> }[] = [
-      { label: 'a coding assistant such as Claude Code (no API)', llm: async () => ({ provider: 'assistant' }) },
-      ...local.map((m) => ({ label: `${m.model} (local, ${m.base_url})`, llm: async () => ({ provider: 'openai-compatible', ...m }) })),
-      { label: 'Anthropic API', llm: async () => ({ provider: 'anthropic' }) },
-      { label: 'Gemini API', llm: async () => ({ provider: 'gemini', api_key_env: await ask('Environment variable holding the key', 'GEMINI_API_KEY') }) },
-      {
-        label: 'another OpenAI-compatible server',
-        llm: async () => {
-          const key = await ask('Environment variable holding the key (blank for none)');
-          return { provider: 'openai-compatible', base_url: await ask('Base URL'), model: await ask('Model'), ...(key ? { api_key_env: key } : {}) };
-        },
-      },
-    ];
-    console.log(local.length === 0 ? 'No local model server found on the usual ports.' : `Found ${local.length} local model(s).`);
-    options.forEach((o, i) => console.log(`  ${i + 1}. ${o.label}`));
-    const picked = options[Number(await ask('Which LLM names and sorts the flows? (blank to decide later)')) - 1];
-    if (picked !== undefined) project = setLlm(project, await picked.llm());
-    for (;;) {
-      const path = await ask('Add a repo folder (blank to finish):');
-      if (!path) break;
-      const role = await ask('Is it the web app or the api?', 'web');
-      try {
-        project = addRepo(project, path, role);
-      } catch (error) {
-        console.log((error as Error).message);
-      }
-    }
-    setUp = (await ask('Download the local models now (about 430 MB, once; they work offline after)? y/n', 'y')).toLowerCase().startsWith('y');
-  } finally {
-    rl.close();
-  }
-  return { project, setup: setUp };
-}
-
-async function setup(): Promise<void> {
-  const project = existsSync(configFile(root)) ? loadProject(root) : undefined;
-  const models = join(project === undefined ? defaultStorageDir() : storageDir(project), 'models');
-  const embedder = project?.config.embedder ?? { provider: 'local' as const, model: 'bge-small-en-v1.5' };
-  if (embedder.provider === 'local') {
-    await ensureModelFiles(catalogueEntry(embedder.model), models, progress());
-    console.log(`embedding model ${embedder.model}: ready in ${models}`);
-  } else console.log('embedding model: a remote one is configured, nothing to download');
-  await ensureModelFiles(NLI_MODEL, models, progress());
-  console.log(`entailment model cross-encoder/nli-deberta-v3-xsmall: ready in ${models}`);
-  try {
-    const { browser, name } = await launchBrowser(project?.config.explorer.browser, true);
-    await browser.close();
-    console.log(`browser for "flows explore": ${name}`);
-  } catch (error) {
-    console.log(`browser for "flows explore": ${(error as Error).message} (only the live-app commands need one)`);
-  }
-}
 
 // The last scan's flows: status, confidence, id, name, category and each step with its evidence; then the precision
 // of what reviewers marked.
@@ -319,10 +174,6 @@ function showFlows(project: Project, what: 'flows' | 'rejected' | 'unreachable')
       }
       for (const reason of set.reasons[flow.id] ?? []) console.log(`      - ${reason}`);
     }
-    const verdicts = verdictsOf(loadRules(resolve(project.root, repo.path)));
-    const marked = set.flows.flatMap((flow) => verdicts.get(flow.id) ?? []);
-    const correct = marked.filter((verdict) => verdict === 'correct').length;
-    console.log(`  reviewed ${marked.length} of ${set.flows.length}: ${correct} correct, ${marked.length - correct} wrong${marked.length > 0 ? ` (precision ${((100 * correct) / marked.length).toFixed(0)}%)` : ''}`);
   }
 }
 
@@ -367,14 +218,8 @@ async function run(): Promise<void> {
   const [command, sub, ...rest] = positionals;
   switch (`${command ?? ''} ${command === 'repo' || command === 'models' || command === 'stack' ? (sub ?? '') : ''}`.trim()) {
     case 'init': {
-      let project = initProject(root, values.name ?? basename(root));
-      console.log(`created ${join(root, '.flows', 'config.json')} (project ${project.config.id})`);
-      if (process.stdin.isTTY && process.stdout.isTTY) {
-        const asked = await askFirstRun(project);
-        project = asked.project;
-        if (asked.setup) await setup();
-        else console.log('run "flows setup" before the first scan to download the models');
-      }
+      initProject(root, values.name ?? basename(root));
+      console.log(`created ${join(root, '.flows', 'config.json')}; next: flows repo add <path> --role web|api, then flows scan`);
       return;
     }
     case 'repo add': {
@@ -396,7 +241,7 @@ async function run(): Promise<void> {
       const project = withRepos(loadProject(root));
       const sets = project.config.repos.map((repo) => loadFlows(project, repo));
       if (sets.some((set) => set === undefined)) throw new FlowsError('some repos have no flows yet; run "flows scan"');
-      const exported = exportFlows(sets.flatMap((set) => set ?? []), categories(project.config), values.changed, { runs: loadRuns(project), checks: loadChecks(project), testPrefix: project.config.explorer.test_prefix, ...(values['base-url'] === undefined ? {} : { baseUrl: values['base-url'] }) });
+      const exported = exportFlows(sets.flatMap((set) => set ?? []), categories(project.config), values.changed, values['base-url']);
       if (values.format === 'plan') {
         // The flows as the Markdown test plan Playwright's planner/generator agents read (specs/plan.md).
         const names = new Map(categories(project.config).map((category) => [category.id, category.name]));

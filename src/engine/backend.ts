@@ -1,6 +1,6 @@
 import { lookup, type Lookup } from '../graph/lookup.ts';
 import type { Graph, GraphNode } from '../graph/schema.ts';
-import { callMatches } from '../live/match.ts';
+import { callMatches } from './match.ts';
 import type { Flow } from '../model/flow.ts';
 import { flowId, routeStep } from './candidates.ts';
 import { evidenceOf } from './describe.ts';

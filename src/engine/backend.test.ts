@@ -6,17 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addRepo, categories } from '../config/project.ts';
-import type { Decider } from '../decider/decider.ts';
 import { lookup } from '../graph/lookup.ts';
 import type { Graph } from '../graph/schema.ts';
 import { scanRepo } from '../ingest/pipeline.ts';
 import type { Flow } from '../model/flow.ts';
 import { NO_ROUTE } from '../model/tags.ts';
 import { tempProject } from '../shared/testing/project.ts';
-import { MemoryTraceSink } from '../trace/sink.ts';
 import { backendOf, linkCalls } from './backend.ts';
 import { buildFlows, type HumanInput } from './engine.ts';
-import { OptionalLlm } from './llm.ts';
 import { verifyFlows } from './verify.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -32,15 +29,13 @@ async function graphOf(path: string, role: 'web' | 'api'): Promise<Graph> {
   return graph;
 }
 
-const answer = (label: string) => ({ label, prob: 1, all_probs: { [label]: 1 }, version: 'stub' });
-const unsure: Decider = { decide: async (task) => answer(task === 'destructive-risk' ? 'safe' : 'unknown') };
-const deps = () => ({ decider: unsure, grounding: unsure, llm: new OptionalLlm(undefined, join(tmp, 'llm.json'), () => {}), trace: new MemoryTraceSink(), categories: categories(project.config), categoryLabels: [], config: project.config.engine });
-const none: HumanInput = { verdicts: new Map(), edits: { schema_version: 0, overrides: {}, added: [] } };
+const deps = () => ({ categories: categories(project.config), config: project.config.engine });
+const none: HumanInput = { edits: { schema_version: 0, overrides: {}, added: [] } };
 const calls = (flow: Flow) => flow.steps.filter((step) => step.kind === 'api');
 
 test("the quickstart: every call is answered by its route, with the route's check, errors and body", async () => {
   const [web, api] = [await graphOf('examples/quickstart/web', 'web'), await graphOf('examples/quickstart/api', 'api')];
-  const set = await buildFlows(web, none, deps(), undefined, [api]);
+  const set = await buildFlows(web, none, deps(), [api]);
   assert.ok(set.flows.every((flow) => !flow.tags.includes(NO_ROUTE)));
   const steps = set.flows.flatMap(calls);
   assert.equal(steps.length, 9);
@@ -53,7 +48,7 @@ test("the quickstart: every call is answered by its route, with the route's chec
 
 test('the fixtures: calls no route answers are tagged and say why; nothing is borrowed for them', async () => {
   const [web, api] = [await graphOf('fixtures/apps/next-basic', 'web'), await graphOf('fixtures/apps/express-basic', 'api')];
-  const set = await buildFlows(web, none, deps(), undefined, [api]);
+  const set = await buildFlows(web, none, deps(), [api]);
   const login = set.flows.find((flow) => flow.id === 'ui-082b51bb');
   assert.ok(login !== undefined && login.tags.includes(NO_ROUTE));
   assert.ok(set.reasons['ui-082b51bb'].includes('s3 POST /api/auth/login: no route of the API repos answers it'));
@@ -66,7 +61,7 @@ test('a link to the wrong route, or a borrowed error the route never sends, is d
   const [web, api] = [await graphOf('examples/quickstart/web', 'web'), await graphOf('examples/quickstart/api', 'api')];
   const backend = backendOf([api]);
   assert.ok(backend);
-  const set = await buildFlows(web, none, deps(), undefined, [api]);
+  const set = await buildFlows(web, none, deps(), [api]);
   const cart = structuredClone(set.flows.find((flow) => calls(flow).some((step) => step.request?.path === '/api/v1/cart/items')) as Flow);
   const call = calls(linkCalls(cart, backend))[0];
   const first = call.errors?.[0];
@@ -76,7 +71,7 @@ test('a link to the wrong route, or a borrowed error the route never sends, is d
   const index = wrong.steps.findIndex((step) => step.kind === 'api');
   wrong.steps[index] = { ...structuredClone(call), answered_by: { flow: 'api-00000000', evidence: [{ type: 'code', node_id: 'api:route:GET /api/v1/cart', ref: call.answered_by.evidence[0].ref }] } };
   cart.steps[index] = call;
-  const context = { graph: web, nodes: lookup(web), grounding: unsure, maxDepth: 3, backend };
+  const context = { graph: web, nodes: lookup(web), maxDepth: 3, backend };
   const [kept, unlinked] = await verifyFlows([cart, wrong], context);
   assert.ok(kept.ok && unlinked.ok);
   assert.equal(calls(kept.flow)[0].errors?.some((error) => error.kind === 'api' && error.status === 418), false);

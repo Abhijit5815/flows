@@ -9,8 +9,9 @@ import { Node, Project, SyntaxKind, type CallExpression, type SourceFile } from 
 // shortcut: classes and functions are matched by what they fill and click; Playwright fixtures that hand out page
 // objects (test.extend) are not followed, so a test gets `new LoginPage(page)` in its body rather than a fixture.
 
-export type Op = { act: 'fill' | 'click'; field: boolean; text: string; param?: number; literal?: string; unknown?: boolean };
-export type Unit = { file: string; name: string; className?: string; ops: Op[]; params: string[] };
+export type Op = { act: 'fill' | 'click' | 'goto'; field: boolean; text: string; param?: number; literal?: string; unknown?: boolean };
+// also: other helpers it calls with the page (a sign-in that goes on to answer a check-in): reused, and said so.
+export type Unit = { file: string; name: string; className?: string; ops: Op[]; params: string[]; also?: string[] };
 export type Dialect = {
   configFile?: string;
   testDir: string | undefined; // absolute; undefined when the project has no Playwright config
@@ -40,20 +41,30 @@ function walk(dir: string, keep: (name: string) => boolean, depth = 4): string[]
   });
 }
 
+// The shallowest playwright.config, looking up to three folders down (apps/web/playwright.config.ts in a monorepo).
 function findConfig(root: string): string | undefined {
-  const here = (dir: string) => readdirSync(dir).find((name) => CONFIG.test(name));
-  const own = here(root);
-  if (own !== undefined) return join(root, own);
-  for (const name of readdirSync(root)) {
-    const dir = join(root, name);
-    if (SKIP.test(name) || !statSync(dir).isDirectory()) continue;
-    const found = here(dir);
-    if (found !== undefined) return join(dir, found);
+  let level = [root];
+  for (let depth = 0; depth < 4 && level.length > 0; depth++) {
+    const next: string[] = [];
+    for (const dir of level) {
+      let names: string[];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      const own = names.find((name) => CONFIG.test(name));
+      if (own !== undefined) return join(dir, own);
+      for (const name of names) if (!SKIP.test(name) && !name.startsWith('.') && statSync(join(dir, name)).isDirectory()) next.push(join(dir, name));
+    }
+    level = next;
   }
   return undefined;
 }
 
 const text = (node: Node | undefined): string | undefined => (node !== undefined && (Node.isStringLiteral(node) || Node.isNoSubstitutionTemplateLiteral(node)) ? node.getLiteralText() : undefined);
+// A plain pattern like /^Password/ or /log in/i names its words: read it as that text.
+const nameOf = (node: Node | undefined): string | undefined => text(node) ?? (node !== undefined && Node.isRegularExpressionLiteral(node) ? /^\/\^?([\w '-]+?)\$?\/[a-z]*$/.exec(node.getText())?.[1] : undefined);
 const norm = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
 
 // What a locator expression finds, by how the person would say it: a field, or a button/link/text to click.
@@ -68,17 +79,17 @@ function describeLocator(node: Node | undefined, known: ReadonlyMap<string, Node
   switch (name) {
     case 'getByLabel':
     case 'getByPlaceholder': {
-      const value = text(first);
+      const value = nameOf(first);
       return value === undefined ? undefined : { field: true, text: value };
     }
     case 'getByText': {
-      const value = text(first);
+      const value = nameOf(first);
       return value === undefined ? undefined : { field: false, text: value };
     }
     case 'getByRole': {
       const role = text(first);
       const option = second !== undefined && Node.isObjectLiteralExpression(second) ? second.getProperty('name') : undefined;
-      const value = option !== undefined && Node.isPropertyAssignment(option) ? text(option.getInitializer()) : undefined;
+      const value = option !== undefined && Node.isPropertyAssignment(option) ? nameOf(option.getInitializer()) : undefined;
       return role === undefined || value === undefined ? undefined : { field: role === 'textbox' || role === 'combobox', text: value };
     }
     case 'locator': {
@@ -92,15 +103,29 @@ function describeLocator(node: Node | undefined, known: ReadonlyMap<string, Node
 }
 
 // What a function or method does in the page, in order: each fill and click, with what it finds.
-function opsOf(body: Node, params: readonly string[], known: ReadonlyMap<string, Node>): Op[] {
+// A string literal, or a module constant that is one (`PASSWORD`), with `as const` looked through.
+function literalOf(node: Node | undefined, constants: ReadonlyMap<string, string>): string | undefined {
+  if (node === undefined) return undefined;
+  if (Node.isAsExpression(node) || Node.isParenthesizedExpression(node)) return literalOf(node.getExpression(), constants);
+  return text(node) ?? (Node.isIdentifier(node) ? constants.get(node.getText()) : undefined);
+}
+
+function opsOf(body: Node, params: readonly string[], known: ReadonlyMap<string, Node>, constants: ReadonlyMap<string, string>): { ops: Op[]; also: string[] } {
   const local = new Map(known);
   for (const declaration of body.getDescendantsOfKind(SyntaxKind.VariableDeclaration)) {
     const initializer = declaration.getInitializer();
     if (initializer !== undefined) local.set(declaration.getName(), initializer);
   }
   const ops: Op[] = [];
+  const also: string[] = [];
   for (const call of body.getDescendantsOfKind(SyntaxKind.CallExpression) as CallExpression[]) {
     const callee = call.getExpression();
+    if (Node.isIdentifier(callee) && callee.getText() !== 'expect' && /^(this\.)?page$/.test(call.getArguments()[0]?.getText() ?? '')) also.push(callee.getText());
+    if (Node.isPropertyAccessExpression(callee) && callee.getName() === 'goto') {
+      const path = literalOf(call.getArguments()[0], constants);
+      if (path !== undefined) ops.push({ act: 'goto', field: false, text: path });
+      continue;
+    }
     if (!Node.isPropertyAccessExpression(callee) || !['fill', 'click'].includes(callee.getName())) continue;
     const act = callee.getName() as 'fill' | 'click';
     const found = describeLocator(callee.getExpression(), local);
@@ -110,10 +135,10 @@ function opsOf(body: Node, params: readonly string[], known: ReadonlyMap<string,
     }
     const value = call.getArguments()[0];
     const index = value !== undefined && Node.isIdentifier(value) ? params.indexOf(value.getText()) : -1;
-    const literal = text(value);
-    ops.push({ act, ...found, ...(act === 'fill' && index >= 0 ? { param: index } : {}), ...(act === 'fill' && literal !== undefined ? { literal } : {}) });
+    const literal = literalOf(value, constants);
+    ops.push({ act, ...found, ...(act === 'fill' && index >= 0 ? { param: index } : {}), ...(act === 'fill' && index < 0 && literal !== undefined ? { literal } : {}) });
   }
-  return ops;
+  return { ops, also: [...new Set(also)] };
 }
 
 const isPage = (type: string | undefined) => type === 'Page';
@@ -121,6 +146,10 @@ const isPage = (type: string | undefined) => type === 'Page';
 function unitsOf(file: SourceFile): Unit[] {
   const path = file.getFilePath();
   const units: Unit[] = [];
+  const constants = new Map(file.getVariableDeclarations().flatMap((declaration) => {
+    const value = literalOf(declaration.getInitializer(), new Map());
+    return value === undefined ? [] : [[declaration.getName(), value] as const];
+  }));
   for (const cls of file.getClasses()) {
     const ctor = cls.getConstructors()[0];
     const ctorParams = ctor?.getParameters() ?? [];
@@ -140,8 +169,8 @@ function unitsOf(file: SourceFile): Unit[] {
       const params = method.getParameters().map((param) => param.getName());
       const body = method.getBody();
       if (body === undefined) continue;
-      const ops = opsOf(body, params, known);
-      if (ops.length > 0) units.push({ file: path, className: cls.getName(), name: method.getName(), ops, params });
+      const { ops, also } = opsOf(body, params, known, constants);
+      if (ops.length > 0) units.push({ file: path, className: cls.getName(), name: method.getName(), ops, params, ...(also.length > 0 ? { also } : {}) });
     }
   }
   for (const fn of file.getFunctions()) {
@@ -149,8 +178,8 @@ function unitsOf(file: SourceFile): Unit[] {
     const body = fn.getBody();
     if (!fn.isExported() || fn.getName() === undefined || first === undefined || body === undefined || !isPage(first.getTypeNode()?.getText())) continue;
     const params = fn.getParameters().slice(1).map((param) => param.getName());
-    const ops = opsOf(body, params, new Map());
-    if (ops.length > 0) units.push({ file: path, name: fn.getName() as string, ops, params });
+    const { ops, also } = opsOf(body, params, new Map(), constants);
+    if (ops.length > 0) units.push({ file: path, name: fn.getName() as string, ops, params, ...(also.length > 0 ? { also } : {}) });
   }
   return units;
 }

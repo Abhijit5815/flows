@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { tempProject } from '../shared/testing/project.ts';
 import { browserSkip } from '../shared/testing/browser.ts';
-import { parseCommand } from './agent.ts';
+import { lineOf, parseCommand, perform, type Step } from './agent.ts';
+import { launchBrowser } from '../live/browser.ts';
 import { runAgent } from './session.ts';
 import { emit, regressionDir } from './suite.ts';
 import { STANDARD } from './dialect.ts';
@@ -45,10 +46,10 @@ test('a session drives a real page and saves what worked as a test', { skip: bro
     const run = runAgent(project, `${url}/login`, { input, log: (line) => out.push(line) });
     input.end(['fill Email with me@x.test', 'fill Password with hunter2', 'click Nope', 'click Sign in', 'wait 0.1', 'expect Welcome back', 'save login flow', 'quit'].join('\n'));
     await run;
-    assert.ok(out.some((line) => line.includes("failed, not recorded")), out.join("\n"));
+    assert.ok(out.some((line) => line.includes("did not record it")), out.join("\n"));
     const spec = readFileSync(`${regressionDir(project)}/login-flow.spec.ts`, 'utf8');
     assert.ok(!spec.includes('hunter2') && !spec.includes('Nope'));
-    for (const line of ['getByLabel("Email")', 'getByRole(\'button\', { name: "Sign in" })', 'waitForTimeout(100)', 'toHaveURL', 'Welcome back']) assert.ok(spec.includes(line), `${line}\n${spec}`);
+    for (const line of ['getByLabel("Email", { exact: true })', 'name: "Sign in", exact: true', 'waitForTimeout(100)', 'toHaveURL', 'Welcome back']) assert.ok(spec.includes(line), `${line}\n${spec}`);
   } finally {
     server.close();
     rmSync(project.root, { recursive: true, force: true });
@@ -80,9 +81,65 @@ test('a session understands a person talking, and saves the same test', { skip: 
     await run;
     const spec = readFileSync(`${regressionDir(project)}/spoken-login.spec.ts`, 'utf8');
     assert.ok(!spec.includes('hunter2'), out.join('\n'));
-    for (const line of ['getByLabel("Email").fill("me@x.test")', 'name: "Sign in"', 'waitForTimeout(2000)', 'toHaveURL', 'elcome back']) assert.ok(spec.includes(line), `${line}\n${out.join('\n')}\n${spec}`);
+    for (const line of ['getByLabel("Email", { exact: true }).fill("me@x.test")', 'name: "Sign in"', 'waitForTimeout(2000)', 'toHaveURL', 'elcome back']) assert.ok(spec.includes(line), `${line}\n${out.join('\n')}\n${spec}`);
   } finally {
     server.close();
     rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test('a value written as $FLOWS_NAME is read from the environment and never kept as text', { skip: browserSkip !== false && browserSkip }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<label>Password <input type="password" name="p"></label>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    process.env.FLOWS_TEST_SECRET = 'hunter2';
+    const [step] = await perform(page, { do: 'fill', how: 'label', text: 'Password', value: '$FLOWS_TEST_SECRET', secret: false }, origin);
+    assert.equal(await page.getByLabel('Password').inputValue(), 'hunter2');
+    assert.equal(step?.do === 'fill' && step.secret, true);
+    await assert.rejects(perform(page, { do: 'fill', how: 'label', text: 'Password', value: '$FLOWS_NOT_SET', secret: false }, origin), /FLOWS_NOT_SET is not set/);
+  } finally {
+    delete process.env.FLOWS_TEST_SECRET;
+    await browser.close();
+    server.close();
+  }
+});
+
+test('a custom radio, tab or menu item (a button with an ARIA role) can be clicked by its name', { skip: browserSkip !== false && browserSkip }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<button type="button" role="radio" onclick="document.title=\'picked\'">Welcome it</button><button role="tab">Details</button>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    const [step] = await perform(page, { do: 'click', how: 'button', text: 'Welcome it' }, origin);
+    assert.equal(step?.do === 'click' && step.how, 'radio');
+    assert.equal(await page.title(), 'picked');
+    assert.match(lineOf(step as Step), /getByRole\('radio', \{ name: "Welcome it", exact: true \}\)\.click\(\)/);
+    const [tab] = await perform(page, { do: 'click', how: 'button', text: 'Details' }, origin);
+    assert.equal(tab?.do === 'click' && tab.how, 'tab');
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
+test('a control said loosely is found under its full name, and recorded under it', { skip: browserSkip !== false && browserSkip }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<button aria-label="Account menu VC">VC</button>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    const [click] = await perform(page, { do: 'click', how: 'button', text: 'Account menu' }, origin);
+    assert.equal(click?.do === 'click' && click.text, 'Account menu VC');
+  } finally {
+    await browser.close();
+    server.close();
   }
 });

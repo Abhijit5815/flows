@@ -6,7 +6,8 @@ import { parseCommand } from './agent.ts';
 // shortcut: rules plus what earlier corrections taught, no language model; add one behind interpret() when the rules
 // plateau (the eval in understand.test.ts says when).
 
-export type Snapshot = { fields: string[]; clickables: string[] }; // what the page offers right now
+// What the page offers right now, and (learned in earlier sessions) where its links lead.
+export type Snapshot = { fields: string[]; clickables: string[]; headings?: string[]; pages?: Record<string, string> };
 export type Lesson = { heard: string; commands: string[] }; // a person's earlier correction
 export type Understood = { commands: string[]; notes: string[]; confident: boolean; learned: boolean };
 
@@ -75,6 +76,9 @@ const score = (spoken: string, name: string): number => {
 
 // The page's own name for what was said: exact, a close one (a mis-hearing: "sine in"), or the words as spoken.
 export function ground(spoken: string, names: readonly string[]): { text: string; how: 'exact' | 'close' | 'unknown' } {
+  // What is written on the page exactly as said wins over a look-alike ("Sign in" the button over "Log in" the link).
+  const same = names.find((name) => name.trim().toLowerCase() === spoken.trim().toLowerCase());
+  if (same !== undefined) return { text: same, how: 'exact' };
   const seen = new Set<string>();
   const ranked = names.filter((name) => !seen.has(squash(name)) && seen.add(squash(name))).map((name) => ({ name, value: score(spoken, name) })).sort((x, y) => y.value - x.value);
   const [best, second] = ranked;
@@ -173,12 +177,20 @@ function readClause(raw: string, page: Snapshot): Read {
     const place = /^(.+?)\s+(?:page|screen|section)$/i.exec(target)?.[1] ?? target;
     const link = ground(place, page.clickables);
     if (link.how !== 'unknown') return { command: `click ${link.text}`, confident: true };
+    // Not on this page, but an earlier session found where it leads.
+    const known = ground(place.toLowerCase(), Object.keys(page.pages ?? {}));
+    const path = known.how === 'unknown' ? undefined : page.pages?.[known.text];
+    if (path !== undefined) return { command: `open ${path}`, confident: true };
     if (/^open$/i.test(/^\w+/.exec(c)?.[0] ?? '') && !/page|screen/i.test(target)) return { command: `click ${tidy(target)}`, confident: false };
     return { command: `open /${place.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, confident: false }; // a guess at the path
   }
 
   const click = /^(?:click|press|hit|tap|push|select|choose|pick|check|toggle)(?: on)?\s+(?:the\s+)?(.+)$/i.exec(c);
   if (click !== null) {
+    // "add to cart on the desk lamp": the control, then the thing it belongs to.
+    const [, what = '', context] = /^(.+?)\s+(?:on|for|next to|beside|of|in|under|from)\s+(?:the\s+)?(.+)$/i.exec(click[1] ?? '') ?? [];
+    const inner = context === undefined ? undefined : ground(tidy(what.replace(CLICK_NOUN, '')), page.clickables);
+    if (inner !== undefined && context !== undefined && inner.how !== 'unknown') return { command: `click ${inner.text} within ${tidy(context)}`, confident: true };
     const target = ground(tidy((click[1] ?? '').replace(CLICK_NOUN, '')), page.clickables);
     return { command: `click ${target.text}`, confident: target.how !== 'unknown' };
   }
@@ -186,6 +198,10 @@ function readClause(raw: string, page: Snapshot): Read {
     const target = ground(c, page.clickables);
     return { command: `click ${target.text}`, confident: target.how !== 'unknown' };
   }
+
+  // "password hunter2": a field's name, then its value, as people say it after "type me@x.com in the email box".
+  const field = [...page.fields].sort((a, b) => b.length - a.length).find((name) => lower.startsWith(`${name.toLowerCase()} `));
+  if (field !== undefined) return { command: `fill ${field} with ${spokenValue(tidy(c.slice(field.length).replace(/^\s*(?:is|as|to|=)\s+/i, '')))}`, confident: true };
 
   // Already an exact command ("click Sign in", "fill Email with a@b.c")? Keep it, grounded like the rest.
   const exact = parseCommand(c);
@@ -210,7 +226,13 @@ export function interpret(utterance: string, page: Snapshot, lessons: readonly L
   const whole = lessonFor(normalize(utterance), lessons);
   if (whole !== undefined) return { commands: whole.commands, notes: [], confident: true, learned: true };
   const out: Understood = { commands: [], notes: [], confident: true, learned: false };
-  for (const clause of clausesOf(utterance)) {
+  // A name the page really has, with a comma or full stop inside ("Alone, then ask for a review"), is one thing.
+  const kept: string[] = [];
+  const guarded = [...page.clickables, ...page.fields]
+    .filter((name) => /[,.;!?]/.test(name))
+    .sort((x, y) => y.length - x.length)
+    .reduce((text, name) => text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (found) => `\u0001${kept.push(found) - 1}\u0001`), utterance);
+  for (const clause of clausesOf(guarded).map((part) => part.replace(/\u0001(\d+)\u0001/g, (_, index: string) => kept[Number(index)] ?? ''))) {
     const lesson = lessonFor(normalize(clause), lessons);
     if (lesson !== undefined) {
       out.commands.push(...lesson.commands);

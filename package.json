@@ -24,6 +24,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "poc": "node poc/start.ts",
     "test": "node --test \"src/**/*.test.ts\" \"ground-truth/**/*.test.ts\" \"scripts/**/*.test.ts\"",
     "flows": "node src/cli/main.ts",
     "build": "node scripts/build.ts",

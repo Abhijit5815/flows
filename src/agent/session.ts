@@ -5,14 +5,19 @@ import type { Page } from 'playwright-core';
 import type { Project } from '../config/project.ts';
 import { launchBrowser, newContext } from '../live/browser.ts';
 import { sessionFile } from '../live/login.ts';
-import { parseCommand, perform, shown, type Call, type Step } from './agent.ts';
+import { describe, explain, parseCommand, perform, plain, settle, type Call, type Step } from './agent.ts';
+import { gitState, filesChanged } from '../ingest/gitstate.ts';
 import { accuracy, learn, loadLessons, record } from './learning.ts';
-import { saveFlow } from './suite.ts';
-import { interpret, type Snapshot } from './understand.ts';
+import { learnPage, loadSite, saveSite, type Site } from './knowledge.ts';
+import { speak } from './speak.ts';
+import { loadRecorded, saveFlow } from './suite.ts';
+import { PILL } from './pill.ts';
+import { interpret, type Lesson, type Snapshot } from './understand.ts';
 
 // What the page calls its fields and clickable things right now, so "the sine in button" can become "Sign in".
-const snapshotOf = (page: Page): Promise<Snapshot> =>
-  page
+export const snapshotOf = async (page: Page): Promise<Snapshot> => {
+  await settle(page);
+  return page
     .evaluate(() => {
       const text = (element: Element) => (element.getAttribute('aria-label') || (element as HTMLInputElement).value || element.textContent || '').trim().replace(/\s+/g, ' ');
       const fields = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select')].flatMap((field) => [
@@ -21,26 +26,49 @@ const snapshotOf = (page: Page): Promise<Snapshot> =>
         field.getAttribute('placeholder') ?? '',
         field.getAttribute('name') ?? '',
       ]);
-      const clickables = [...document.querySelectorAll('button, a[href], [role=button], input[type=submit], input[type=button]')].map(text);
-      return { fields: fields.filter((name) => name !== ''), clickables: clickables.filter((name) => name !== '') };
+      const clickables = [...document.querySelectorAll('button, a[href], [role=button], [role=radio], [role=tab], [role=menuitem], [role=checkbox], [role=option], [role=switch], input[type=submit], input[type=button]')].map(text);
+      const headings = [...document.querySelectorAll('h1, h2, h3, [role=heading]')].map(text).filter((name) => name !== '');
+      return { fields: fields.filter((name) => name !== ''), clickables: clickables.filter((name) => name !== ''), headings };
     })
-    .catch(() => ({ fields: [], clickables: [] }));
+    .catch(() => ({ fields: [], clickables: [], headings: [] }));
+};
 
-// The agent session: a visible browser window and a text box you talk to (speak into it, or type). What you say is
-// turned into commands and, while the agent is still learning you, shown in the box for you to correct before
-// anything runs. A correction teaches it; when it has been right 20 times running it suggests --auto, which runs what
-// it is sure of without asking and still asks about the rest. A line that fails is reported and not kept.
+// What drives the agent, whoever is talking to it (a person at a terminal, the floating pill, or Claude through the
+// MCP server): a visible browser window, the steps recorded so far, and what Flows has learned about this app.
 // Not read-only: the person is the one telling it what to do, so a click on "Log in" really logs in.
-export async function runAgent(project: Project, start: string, opts: { as?: string; auto?: boolean; input?: Readable; log?: (line: string) => void } = {}): Promise<void> {
-  const log = opts.log ?? console.log;
+export type Session = {
+  page: Page;
+  steps: Step[];
+  origin: string;
+  browserName: string;
+  lessons: Lesson[];
+  site: Site;
+  snap: () => Promise<Snapshot>;
+  execute: (commands: readonly string[]) => Promise<'ok' | 'failed' | 'quit'>;
+  log: (line: string) => void;
+  // Runs `work` and returns what the session said while it ran, as plain sentences.
+  capture: <T>(work: () => Promise<T>) => Promise<{ value: T; said: string[] }>;
+  end: () => Promise<void>;
+};
+
+export async function openSession(project: Project, start: string, opts: { as?: string; auto?: boolean; log?: (line: string) => void; speak?: boolean; headless?: boolean } = {}): Promise<Session> {
+  const echo = opts.log ?? console.log;
+  let trail: string[] | undefined; // what the pill shows for the run in progress
+  const log = (line: string) => {
+    echo(line);
+    trail?.push(line.trim());
+    if (opts.speak === true && line.trim() !== '') speak(line);
+  };
   const origin = new URL(start).origin;
-  const live = opts.input === undefined && process.stdin.isTTY === true; // a person at a keyboard, so there is a box to edit in
   const saved = opts.as === undefined ? undefined : sessionFile(project, opts.as);
-  const { browser, name } = await launchBrowser(project.config.browser, false);
+  const { browser, name } = await launchBrowser(project.config.browser, opts.headless === true);
   const context = await newContext(browser, saved !== undefined && existsSync(saved) ? saved : undefined);
   const page = await context.newPage();
   const steps: Step[] = [];
   const lessons = loadLessons(project);
+  const site = loadSite(project, origin);
+  // The page as it is now, plus where this app's links led in earlier sessions.
+  const snap = async (): Promise<Snapshot> => ({ ...(await snapshotOf(page)), pages: site.pages });
 
   // What the app asked of its own server because of a step, kept with the step: a test cannot see this from the page.
   const calls: Call[] = [];
@@ -51,16 +79,70 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
     if (url.origin === origin && (type === 'fetch' || type === 'xhr' || (type === 'document' && request.method() !== 'GET'))) calls.push({ method: request.method(), path: url.pathname, status: response.status() });
   });
 
+  // The floating pill in the page: it hears (what I understood) and runs (what the box held when Enter was pressed).
+  const pillLog: [string, boolean][] = [];
+  await page.exposeFunction('flowsNote', (text: string, bold: boolean) => void pillLog.push([text, bold]));
+  await page.exposeFunction('flowsLog', () => pillLog);
+  let queue: Promise<unknown> = Promise.resolve();
+  const turn = <T>(work: () => Promise<T>): Promise<T> => (queue = queue.then(work, work)) as Promise<T>;
+  await page.exposeFunction('flowsHear', (said: string) =>
+    turn(async () => {
+      const understood = interpret(said, await snap(), lessons);
+      const asTyped = understood.commands.join('; ') === said;
+      if (understood.commands.length > 0 && (asTyped || (opts.auto === true && understood.confident))) {
+        trail = [];
+        if (!asTyped) trail.push(`understood: ${understood.commands.join('; ')}`);
+        await execute(understood.commands);
+        pillLog.push(...trail.map((line): [string, boolean] => [line, false]));
+        trail = undefined;
+        return { ran: true, lines: [], notes: understood.notes, commands: understood.commands, confident: true };
+      }
+      return { ran: false, lines: [], notes: understood.notes, commands: understood.commands, confident: understood.confident };
+    }),
+  );
+  await page.exposeFunction('flowsRun', (heard: string, text: string) =>
+    turn(async () => {
+      trail = [];
+      const proposed = interpret(heard, await snap(), lessons).commands;
+      const final = text.split(/\s*;\s*/).filter((command) => command !== '');
+      const bad = final.find((command) => parseCommand(command, origin) === undefined);
+      if (final.length === 0) {
+        record(project, 'skipped');
+        trail.push('skipped');
+      } else if (bad !== undefined) trail.push(`I can't run "${bad}"; write it as a command, like: click Sign in`);
+      else {
+        const next = await execute(final);
+        const same = final.join('; ') === proposed.join('; ');
+        record(project, same ? 'accepted' : proposed.length === 0 ? 'taught' : 'edited');
+        if (!same && next !== 'failed') {
+          learn(project, heard, proposed, final);
+          lessons.splice(0, lessons.length, ...loadLessons(project));
+          trail.push('got it, I will remember that');
+        }
+      }
+      pillLog.push(...trail.map((line): [string, boolean] => [line, false]));
+      trail = undefined;
+      return [];
+    }),
+  );
+  await context.addInitScript(PILL);
+
   const open = async (step: Step): Promise<boolean> => {
     try {
       calls.length = 0;
       const performed = await perform(page, step, origin);
       const done = performed.map((each) => (each.do === 'click' && calls.length > 0 ? { ...each, calls: [...calls] } : each));
       steps.push(...done);
-      log(`  ok  ${done.map(shown).join('  then  ')}`);
+      // A click that moved the page teaches where that link goes, for the next session too.
+      done.forEach((each, index) => {
+        const next = done[index + 1];
+        if (each.do === 'click' && next?.do === 'expectUrl') learnPage(site, each.text, next.path);
+      });
+      saveSite(project, site);
+      log(`  ${done.map(plain).join(', then ')}.`);
       return true;
     } catch (error) {
-      log(`  failed, not recorded: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}`);
+      log(`  I couldn't do that, so I did not record it: ${explain(error)}`);
       return false;
     }
   };
@@ -75,19 +157,20 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
       }
       if (command.kind === 'step') {
         if (command.url !== undefined && new URL(command.url).origin !== origin) {
-          log(`  failed, not recorded: that is another site (${new URL(command.url).origin}); a recorded flow stays on ${origin}`);
+          log(`  I couldn't do that, so I did not record it: that is another site (${new URL(command.url).origin}), and a recorded flow stays on ${origin}.`);
           return 'failed';
         }
         if (!(await open(command.step))) return 'failed';
-      } else if (command.kind === 'show') steps.forEach((step, index) => log(`  ${index + 1}. ${shown(step)}`));
+      } else if (command.kind === 'show') steps.forEach((step, index) => log(`  ${index + 1}. ${plain(step)}`));
       else if (command.kind === 'undo') log(steps.pop() === undefined ? '  nothing to undo' : '  dropped the last step from the recording (the page is where it is)');
       else if (command.kind === 'look') {
         const here = await snapshotOf(page);
-        log(`  ${page.url()}\n  fields: ${here.fields.join(' | ') || 'none'}\n  buttons and links: ${here.clickables.join(' | ') || 'none'}`);
+        log(`  ${describe(page.url(), here)}`);
       } else if (command.kind === 'save') {
         try {
-          const saved = saveFlow(project, command.arg, steps, origin);
-          log(saved.spec === undefined ? '  not saved as a test' : `  saved ${saved.spec}`);
+          log('  Saving it, and running the new test once.');
+          const saved = await saveFlow(project, command.arg, steps, origin);
+          log(saved.spec === undefined ? '  It was not kept as a test.' : `  Saved as a test: ${saved.spec}`);
           for (const line of saved.lines) log(line);
         } catch (error) {
           log(`  ${error instanceof Error ? error.message : String(error)}`);
@@ -98,12 +181,57 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
     return 'ok';
   };
 
+  // Has the code moved since the last session here? Then what was saved may no longer match the app.
+  const now = gitState(project.root);
+  if (site.head !== undefined && now !== undefined && now.commit !== site.head) {
+    const files = filesChanged(project.root, site.head, now.commit);
+    const saved = loadRecorded(project).length;
+    log(`The code changed since your last session here${files === undefined ? '' : ` (${files} files)`}.${saved === 0 ? '' : ` You have ${saved} saved flow${saved === 1 ? '' : 's'}: run "flows heal" to check them against the app and fix what moved.`}`);
+  }
+  await open({ do: 'open', path: new URL(start).pathname + new URL(start).search });
+  return {
+    page,
+    steps,
+    origin,
+    browserName: name,
+    lessons,
+    site,
+    snap,
+    execute,
+    log,
+    capture: async (work) => {
+      trail = [];
+      try {
+        const value = await work();
+        return { value, said: trail.filter((line) => line !== '') };
+      } finally {
+        trail = undefined;
+      }
+    },
+    end: async () => {
+      site.sessions += 1;
+      if (now !== undefined) site.head = now.commit;
+      saveSite(project, site);
+      await browser.close();
+    },
+  };
+}
+
+// The agent at a terminal: a text box you talk to (speak into it, or type). What you say is turned into commands and,
+// while the agent is still learning you, shown in the box for you to correct before anything runs. A correction teaches
+// it; when it has been right 20 times running it suggests --auto, which runs what it is sure of without asking and
+// still asks about the rest. A line that fails is reported and not kept.
+export async function runAgent(project: Project, start: string, opts: { as?: string; auto?: boolean; speak?: boolean; input?: Readable; log?: (line: string) => void; onPage?: (page: Page) => Promise<void> } = {}): Promise<void> {
+  const log = opts.log ?? console.log;
+  const live = opts.input === undefined && process.stdin.isTTY === true; // a person at a keyboard, so there is a box to edit in
+  const session = await openSession(project, start, { ...(opts.as === undefined ? {} : { as: opts.as }), ...(opts.auto === undefined ? {} : { auto: opts.auto }), ...(opts.speak === undefined ? {} : { speak: opts.speak }), log });
+  const { origin, lessons, snap, execute } = session;
   const recent = accuracy(project);
-  log(`${name} is open. Say what to do, in your own words ("go to /login, type me@x.com in the email box, hit sign in, then wait a couple of seconds"). "save <name>" adds it to the regression suite; "quit" ends.`);
+  log(`${session.browserName} is open. Say what to do, in your own words ("go to /login, type me@x.com in the email box, hit sign in, then wait a couple of seconds"). "save <name>" adds it to the regression suite; "quit" ends.`);
   if (live && !opts.auto) log('I show you what I understood before I do it: change it if it is wrong (that teaches me), clear the line to skip, Enter to run.');
   if (recent.asked >= 20 && recent.accepted / recent.asked >= 0.95) log(`I was right ${recent.accepted} of the last ${recent.asked} times. Start with --auto and I will only stop to ask when I am unsure.`);
 
-  await open({ do: 'open', path: new URL(start).pathname + new URL(start).search });
+  await opts.onPage?.(session.page);
   const lines = createInterface({ input: opts.input ?? process.stdin, ...(live ? { output: process.stdout, prompt: '> ' } : {}) });
   let pending: { heard: string; proposed: string[] } | undefined;
   if (live) lines.prompt();
@@ -134,7 +262,7 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
         }
       }
     } else if (said !== '' && !said.startsWith('#')) {
-      const understood = interpret(said, await snapshotOf(page), lessons);
+      const understood = interpret(said, await snap(), lessons);
       for (const note of understood.notes) log(`  ${note}`);
       const asTyped = understood.commands.join('; ') === said;
       if (understood.commands.length === 0 && !live) log('  not a command; for example: open /login, fill email with a@b.c, click Sign in');
@@ -150,5 +278,6 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
     if (next === 'quit') break;
     if (live) lines.prompt();
   }
-  await browser.close();
+  log(`I know ${Object.keys(session.site.pages).length} pages of this app and ${loadLessons(project).length} of your phrases so far.`);
+  await session.end();
 }

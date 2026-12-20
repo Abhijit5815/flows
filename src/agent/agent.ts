@@ -8,13 +8,16 @@ import { FlowsError } from '../shared/errors.ts';
 
 // A request the app made because of a step: what a page did, which a test can't see from the page alone.
 export type Call = { method: string; path: string; status: number };
-export type How = 'label' | 'placeholder' | 'name' | 'button' | 'link' | 'text';
+// How a control was found: by its label, placeholder or name (fields), or by its ARIA role or text (things to click).
+export const HOWS = ['label', 'placeholder', 'name', 'button', 'link', 'radio', 'tab', 'menuitem', 'checkbox', 'option', 'switch', 'text'] as const;
+export type How = (typeof HOWS)[number];
+const ROLES = ['radio', 'tab', 'menuitem', 'checkbox', 'option', 'switch'] as const;
 export type Step =
   | { do: 'open'; path: string }
   | { do: 'wait'; ms: number }
   | { do: 'waitText'; text: string }
   | { do: 'fill'; how: How; text: string; value: string; secret: boolean }
-  | { do: 'click'; how: How; text: string; calls?: Call[] }
+  | { do: 'click'; how: How; text: string; within?: string; first?: boolean; calls?: Call[] }
   | { do: 'expectText'; text: string }
   | { do: 'expectUrl'; path: string };
 
@@ -58,7 +61,11 @@ export function parseCommand(line: string, origin?: string): Command | undefined
     case 'click':
     case 'press':
     case 'tap':
-      return rest === '' ? undefined : { kind: 'step', step: { do: 'click', how: 'button', text: unquote(rest) } };
+    {
+      // "click Add to cart within Desk lamp": the one in the row, card or section that mentions Desk lamp.
+      const [target, within] = rest.split(/\s+within\s+/i);
+      return target === undefined || target === '' ? undefined : { kind: 'step', step: { do: 'click', how: 'button', text: unquote(target), ...(within === undefined ? {} : { within: unquote(within) }) } };
+    }
     case 'expect':
     case 'see':
     case 'assert': {
@@ -76,28 +83,53 @@ export function parseCommand(line: string, origin?: string): Command | undefined
   return undefined;
 }
 
-const NAMED: Record<How, (page: Page, text: string) => Locator> = {
-  label: (page, text) => page.getByLabel(text),
+const NAMED: Record<How, (page: Page | Locator, text: string) => Locator> = {
+  label: (page, text) => page.getByLabel(text, { exact: true }),
   placeholder: (page, text) => page.getByPlaceholder(text),
   name: (page, text) => page.locator(`[name=${JSON.stringify(text)}]`),
-  button: (page, text) => page.getByRole('button', { name: text }),
-  link: (page, text) => page.getByRole('link', { name: text }),
+  button: (page, text) => page.getByRole('button', { name: text, exact: true }),
+  link: (page, text) => page.getByRole('link', { name: text, exact: true }),
+  ...(Object.fromEntries(ROLES.map((role) => [role, (page: Page | Locator, text: string) => page.getByRole(role, { name: text, exact: true })])) as Record<(typeof ROLES)[number], (page: Page | Locator, text: string) => Locator>),
   text: (page, text) => page.getByText(text, { exact: true }),
 };
 const FIELD: How[] = ['label', 'placeholder', 'name'];
-const CLICKABLE: How[] = ['button', 'link', 'text'];
+const CLICKABLE: How[] = ['button', 'link', ...ROLES, 'text'];
 
 // The first way of finding it that matches exactly one element (Playwright's strict mode would refuse more).
-async function find(page: Page, tries: How[], text: string): Promise<{ how: How; locator: Locator }> {
+// The row, card or section that mentions `within` (the innermost one), to look for a control inside it.
+const SCOPE = 'li, tr, article, section, form, td, p, div';
+const scopeOf = (page: Page, within: string | undefined): Page | Locator => (within === undefined ? page : page.locator(SCOPE).filter({ hasText: within }).last());
+
+async function find(page: Page | Locator, tries: How[], text: string, mayBeFirst = false): Promise<{ how: How; locator: Locator; first?: boolean; text?: string }> {
+  // Like Playwright itself, give the page a moment to show it (a replay is faster than a person speaking).
+  for (let waited = 0; waited < 5_000; waited += 250) {
+    const counts = await Promise.all(tries.map((how) => NAMED[how](page, text).count()));
+    if (counts.some((count) => count > 0)) break;
+    await new Promise((done) => setTimeout(done, 250));
+  }
   for (const how of tries) {
     const locator = NAMED[how](page, text);
     if ((await locator.count()) === 1) return { how, locator };
   }
+  // Said loosely ("account menu" for "Account menu VC"): the one control whose name contains it, found under its full name.
+  for (const how of tries) {
+    if (how === 'text' || how === 'name' || how === 'placeholder' || how === 'label') continue; // fields: no way to read the full label back
+    const loose = page.getByRole(how, { name: text });
+    if ((await loose.count()) !== 1) continue;
+    const full = ((await loose.evaluate((element) => element.getAttribute('aria-label') || (element as HTMLInputElement).value || element.textContent || '')) as string).trim().replace(/\s+/g, ' ');
+    if (full !== '' && (await NAMED[how](page, full).count()) === 1) return { how, locator: NAMED[how](page, full), text: full };
+  }
+  // Header and footer often both carry "Explore Ideas": a person means the first one, so say so and take it.
+  if (mayBeFirst) for (const how of tries) if ((await NAMED[how](page, text).count()) > 1) return { how, locator: NAMED[how](page, text).first(), first: true };
   throw new FlowsError(`no single element on the page matches "${text}" (tried ${tries.join(', ')})`);
 }
 
 const SETTLE_MS = 5_000;
-const settle = (page: Page) => page.waitForLoadState('load', { timeout: SETTLE_MS }).catch(() => undefined);
+// A click in a single-page app navigates without a page load, so also wait (briefly) for the network to go quiet.
+export const settle = async (page: Page): Promise<void> => {
+  await page.waitForLoadState('load', { timeout: SETTLE_MS }).catch(() => undefined);
+  await page.waitForLoadState('networkidle', { timeout: 2_000 }).catch(() => undefined);
+};
 
 // Does one step in the page. Returns what to record (the way it was found is filled in) and the path the page ended
 // on, so a click that moved the person to another page records that page as an expectation.
@@ -115,17 +147,28 @@ export async function perform(page: Page, step: Step, origin: string): Promise<S
       return [step];
     case 'fill': {
       const { how, locator } = await find(page, FIELD, step.text);
-      await locator.fill(step.value);
+      // "$FLOWS_PASSWORD" is read from the environment, so a secret never has to be said, typed or sent anywhere.
+      const named = /^\$(FLOWS_[A-Z0-9_]+)$/.exec(step.value)?.[1];
+      const value = named === undefined ? step.value : process.env[named];
+      if (value === undefined) throw new FlowsError(`${named} is not set in the environment Flows runs in`);
+      await locator.fill(value);
       // A password is never written to the test; it comes from the environment when the test runs.
-      return [{ ...step, how, secret: (await locator.getAttribute('type')) === 'password' }];
+      return [{ ...step, value, how, secret: named !== undefined || (await locator.getAttribute('type')) === 'password' }];
     }
     case 'click': {
-      const { how, locator } = await find(page, CLICKABLE, step.text);
+      const { how, locator, first, text: full } = await find(scopeOf(page, step.within), CLICKABLE, step.text, true);
       const before = new URL(page.url()).pathname;
+      // A click that sends data (a login, a form) usually ends in a redirect that lands after the response: wait for it.
+      let sent = false;
+      const note = (request: { resourceType(): string; method(): string }) => void (sent ||= ['fetch', 'xhr'].includes(request.resourceType()) && request.method() !== 'GET');
+      page.on('request', note);
       await locator.click();
       await settle(page);
+      page.off('request', note);
+      // A link to another page of a single-page app changes the address a moment after the click, too.
+      if (sent || how === 'link') await page.waitForURL((url) => url.pathname !== before, { timeout: sent ? 3_000 : 1_500 }).catch(() => undefined);
       const after = new URL(page.url()).pathname;
-      return [{ ...step, how }, ...(after === before ? [] : [{ do: 'expectUrl' as const, path: after }])];
+      return [{ ...step, ...(full === undefined ? {} : { text: full }), how, ...(first ? { first: true } : {}) }, ...(after === before ? [] : [{ do: 'expectUrl' as const, path: after }])];
     }
     case 'expectText':
       await page.getByText(step.text).first().waitFor({ timeout: 5_000 });
@@ -140,11 +183,12 @@ export const q = (text: string) => JSON.stringify(text);
 export const ENV = (text: string) => `FLOWS_${text.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
 
 const CODE: Record<How, (text: string) => string> = {
-  label: (text) => `page.getByLabel(${q(text)})`,
+  label: (text) => `page.getByLabel(${q(text)}, { exact: true })`,
   placeholder: (text) => `page.getByPlaceholder(${q(text)})`,
   name: (text) => `page.locator(${q(`[name=${q(text)}]`)})`,
-  button: (text) => `page.getByRole('button', { name: ${q(text)} })`,
-  link: (text) => `page.getByRole('link', { name: ${q(text)} })`,
+  button: (text) => `page.getByRole('button', { name: ${q(text)}, exact: true })`,
+  link: (text) => `page.getByRole('link', { name: ${q(text)}, exact: true })`,
+  ...(Object.fromEntries(ROLES.map((role) => [role, (text: string) => `page.getByRole('${role}', { name: ${q(text)}, exact: true })`])) as Record<(typeof ROLES)[number], (text: string) => string>),
   text: (text) => `page.getByText(${q(text)}, { exact: true })`,
 };
 
@@ -159,7 +203,7 @@ export function lineOf(step: Step, relative = false): string {
     case 'fill':
       return `await ${CODE[step.how](step.text)}.fill(${step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value)});`;
     case 'click':
-      return `await ${CODE[step.how](step.text)}.click();`;
+      return `await ${step.within === undefined ? CODE[step.how](step.text) : CODE[step.how](step.text).replace(/^page\./, `page.locator(${q(SCOPE)}).filter({ hasText: ${q(step.within)} }).last().`)}${step.first === true ? '.first()' : ''}.click();`;
     case 'expectText':
       return `await expect(page.getByText(${q(step.text)}).first()).toBeVisible();`;
     case 'expectUrl':
@@ -169,4 +213,40 @@ export function lineOf(step: Step, relative = false): string {
 
 export const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-export const shown = (step: Step): string => (step.do === 'fill' && step.secret ? `fill ${step.text} with ****` : lineOf(step));
+export const shown = (step: Step): string => (step.do === 'fill' && step.secret ? `fill ${step.text} with ****` : step.do === 'click' && step.first === true ? `${lineOf(step)}   // several matched: the first` : lineOf(step));
+
+// The same step as a sentence, for a person (or Claude reading it aloud) rather than for the test file.
+export function plain(step: Step): string {
+  switch (step.do) {
+    case 'open':
+      return `Opened ${step.path}`;
+    case 'wait':
+      return `Waited ${step.ms >= 1000 ? `${step.ms / 1000} seconds` : `${step.ms} milliseconds`}`;
+    case 'waitText':
+      return `Waited for "${step.text}"`;
+    case 'fill':
+      return step.secret ? `Typed a password into ${step.text}` : `Typed "${step.value}" into ${step.text}`;
+    case 'click':
+      return `Clicked ${step.text}${step.within === undefined ? '' : ` on "${step.within}"`}${step.first === true ? ' (the first of several)' : ''}`;
+    case 'expectText':
+      return `Checked that "${step.text}" shows`;
+    case 'expectUrl':
+      return `Landed on ${step.path}`;
+  }
+}
+
+// What went wrong, without Playwright's wording.
+export function explain(error: unknown): string {
+  const text = (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
+  const none = /no single element on the page matches "(.+)" \(tried/.exec(text);
+  if (none !== null) return `I can't find exactly one "${none[1]}" on this page.`;
+  if (/Timeout \d+ms exceeded/.test(text) && /waitFor/.test(text)) return 'that text did not appear in time.';
+  if (/net::ERR_CONNECTION_REFUSED/.test(text)) return 'the app is not reachable. Is it running?';
+  return text;
+}
+
+// What the page offers, as a short paragraph.
+export function describe(url: string, page: { fields: string[]; clickables: string[]; headings?: string[] }): string {
+  const names = (list: string[]) => [...new Set(list)].slice(0, 25).join(', ');
+  return `You are on ${new URL(url).pathname}. ${(page.headings ?? []).length > 0 ? `Headings: ${names(page.headings ?? [])}. ` : ''}${page.fields.length > 0 ? `Fields: ${names(page.fields)}. ` : ''}${page.clickables.length > 0 ? `Buttons and links: ${names(page.clickables)}.` : 'Nothing to click.'}`;
+}

@@ -5,7 +5,7 @@ import type { Page } from 'playwright-core';
 import type { Project } from '../config/project.ts';
 import { launchBrowser, newContext } from '../live/browser.ts';
 import { sessionFile } from '../live/login.ts';
-import { describe, ENV, explain, parseCommand, perform, plain, settle, type Call, type Step } from './agent.ts';
+import { describe, ENV, explain, keyOf, parseCommand, perform, plain, settle, type Call, type Step } from './agent.ts';
 import { gitState, filesChanged } from '../ingest/gitstate.ts';
 import { accuracy, corrected, loadLessons, record } from './learning.ts';
 import { learnPage, loadSite, saveSite, type Site } from './knowledge.ts';
@@ -140,12 +140,17 @@ export async function openSession(project: Project, start: string, opts: { as?: 
       calls.length = 0;
       const performed = await perform(page, step, origin, ask);
       const done = performed.map((each) => (each.do === 'click' && calls.length > 0 ? { ...each, calls: [...calls] } : each));
-      steps.push(...done);
       // What the person typed that belongs in flows.env (a password, who they log in as) goes there, not into the test.
-      for (const each of done) if (each.do === 'fill' && each.secret && each.gen === undefined && each.value !== '') {
-        const told = keep(project.root, ENV(each.text), each.value);
+      // A second, different value for a field of the same name (sign-up email, then login email) gets a key of its own.
+      const kept = done.map((each) => {
+        if (each.do !== 'fill' || !each.secret || each.gen !== undefined || each.value === '') return each;
+        let key = keyOf(each);
+        for (let n = 2; process.env[key] !== undefined && process.env[key] !== each.value; n++) key = `${ENV(each.text)}_${n}`;
+        const told = keep(project.root, key, each.value);
         if (told !== undefined) log(`  ${told}`);
-      }
+        return key === keyOf(each) ? each : { ...each, key };
+      });
+      steps.push(...kept);
       // A click that moved the page teaches where that link goes, for the next session too.
       done.forEach((each, index) => {
         const next = done[index + 1];

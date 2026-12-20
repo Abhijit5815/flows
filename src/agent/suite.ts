@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative as pathRelative, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Project } from '../config/project.ts';
 import { FlowsError } from '../shared/errors.ts';
-import { ENV, HOWS, lineOf, q, slug, type Step } from './agent.ts';
-import { genConst, KINDS } from './testdata.ts';
+import { HOWS, keyOf, lineOf, q, slug, type Step } from './agent.ts';
+import { envFile, genConst, KINDS, marker } from './testdata.ts';
 import { importPath, profileOf, type Dialect, type Unit } from './dialect.ts';
 
 // The regression suite Flows keeps for a project: one <name>.flow.json per recorded flow in flows-regression/ (the
@@ -19,7 +19,7 @@ const StepSchema = z.discriminatedUnion('do', [
   z.object({ do: z.literal('open'), path: z.string() }),
   z.object({ do: z.literal('wait'), ms: z.number() }),
   z.object({ do: z.literal('waitText'), text: z.string() }),
-  z.object({ do: z.literal('fill'), how: z.enum(HOWS), text: z.string(), value: z.string(), secret: z.boolean(), gen: z.object({ kind: z.enum(KINDS), limit: z.number().optional(), min: z.number().optional(), max: z.number().optional() }).optional() }),
+  z.object({ do: z.literal('fill'), how: z.enum(HOWS), text: z.string(), value: z.string(), secret: z.boolean(), key: z.string().optional(), gen: z.object({ kind: z.enum(KINDS), limit: z.number().optional(), min: z.number().optional(), max: z.number().optional() }).optional() }),
   z.object({ do: z.literal('click'), how: z.enum(HOWS), text: z.string(), within: z.string().optional(), first: z.boolean().optional(), calls: z.array(CallSchema).optional() }),
   z.object({ do: z.literal('expectText'), text: z.string() }),
   z.object({ do: z.literal('expectUrl'), path: z.string() }),
@@ -55,8 +55,8 @@ function call(unit: Unit, window: readonly Step[]): { args: string[]; secrets: s
     if (op.act === 'fill') {
       if (step.do !== 'fill' || !op.field || (op.literal !== undefined && (step.gen !== undefined || op.literal !== step.value))) return undefined;
       if (op.param !== undefined) {
-        args[op.param] = step.gen ? `generated.${step.gen.kind}` : step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value);
-        if (step.secret) secrets.push(ENV(step.text));
+        args[op.param] = step.gen ? `generated.${step.gen.kind}` : step.secret ? `process.env.${keyOf(step)} ?? ''` : q(step.value);
+        if (step.secret) secrets.push(keyOf(step));
       }
     } else if (step.do !== 'click' || op.field || step.within !== undefined || step.first === true) return undefined;
   }
@@ -66,7 +66,7 @@ function call(unit: Unit, window: readonly Step[]): { args: string[]; secrets: s
 export type Emitted = { code: string; reused: string[]; secrets: string[] };
 
 // The steps as a test in the project's style, calling what the project already has where it does the same thing.
-export function emit(name: string, steps: readonly Step[], origin: string, dialect: Dialect, specFile: string): Emitted {
+export function emit(name: string, steps: readonly Step[], origin: string, dialect: Dialect, specFile: string, envPath?: string): Emitted {
   const relative = dialect.relativeGoto && (dialect.baseURL === undefined || dialect.baseURL === origin);
   const units = [...dialect.units].sort((a, b) => b.ops.length - a.ops.length);
   const body: string[] = [];
@@ -81,7 +81,7 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
     })[0];
     if (hit === undefined) {
       const step = steps[i] as Step;
-      if (step.do === 'fill' && step.secret) secrets.add(ENV(step.text));
+      if (step.do === 'fill' && step.secret) secrets.add(keyOf(step));
       body.push(lineOf(step, relative));
       i++;
       continue;
@@ -111,11 +111,13 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
   ];
   const code = [
     `${MARK} Run it: npx playwright test`,
-    ...(secrets.size === 0 ? [] : [`// Needs: ${[...secrets].join(', ')}. Flows keeps them in flows.env, never in this file; load it with: node --env-file=flows.env node_modules/.bin/playwright test`]),
+    ...(secrets.size === 0 ? [] : [`// Needs: ${[...secrets].join(', ')}. Flows keeps them in flows.env (never committed, never in this file); this test loads it.`]),
     `import { ${dialect.names.join(', ')} } from '${testModule}';`,
     ...(needExpect ? [`import { expect } from '@playwright/test';`] : []),
     ...[...imports].map(([from, names]) => `import { ${[...names].join(', ')} } from '${from}';`),
     ``,
+    // Playwright does not read env files itself: relative to where it runs (its config folder).
+    ...(secrets.size === 0 || envPath === undefined ? [] : [`try { process.loadEnvFile(${q(pathRelative(dialect.configFile === undefined ? dirname(specFile) : dirname(dialect.configFile), envPath).replaceAll('\\', '/'))}); } catch {}`, ``]),
     ...(relative ? [] : [`const base = process.env.FLOWS_BASE_URL ?? ${q(origin)};`, ``]),
     ...(dialect.describe ? [`test.describe('Recorded flows', () => {`, ...test, `});`] : test),
     ``,
@@ -170,13 +172,13 @@ export async function saveFlow(project: Project, name: string, steps: readonly S
   const spec = join(dialect.testDir ?? dir, `${slug(name)}${dialect.extension}`);
   // Never replace (or, if the new test fails, delete) a test somebody else wrote: only Flows' own files are rewritten.
   if (existsSync(spec) && !readFileSync(spec, 'utf8').startsWith(MARK)) throw new FlowsError(`${spec} already exists and was not made by Flows, so I left it alone: save under another name`);
-  const { code, reused, secrets } = emit(name, steps, origin, dialect, spec);
+  const { code, reused, secrets } = emit(name, steps, origin, dialect, spec, envFile(project.root));
   mkdirSync(dir, { recursive: true });
   mkdirSync(dirname(spec), { recursive: true });
   writeFileSync(spec, code);
   const flowFile = join(dir, `${slug(name)}.flow.json`);
   const record = (kept: string | undefined) => writeFileSync(flowFile, `${JSON.stringify({ name, origin, saved: new Date().toISOString(), steps: steps.map((step) => (step.do === 'fill' && step.secret ? { ...step, value: '' } : step)), ...(kept === undefined ? {} : { spec: resolve(kept) }) }, null, 2)}\n`);
-  const lines = [...(dialect.configFile === undefined ? [] : [`  written in this project's style (${dialect.module === '@playwright/test' ? 'standard imports' : 'your own test import'}${dialect.relativeGoto ? ', relative URLs' : ''})`]), ...(reused.length === 0 ? [] : [`  reused: ${[...new Set(reused)].join(', ')}`])];
+  const lines = [...(dialect.configFile === undefined ? [] : [`  written in this project's style (${dialect.module === '@playwright/test' ? 'standard imports' : 'your own test import'}${dialect.relativeGoto ? ', relative URLs' : ''})`]), ...(reused.length === 0 ? [] : [`  reused: ${[...new Set(reused)].join(', ')}`]), ...(steps.some((step) => step.do === 'fill' && step.gen !== undefined) ? [`  each run makes new rows in the app with made-up data (they start with "${marker('flows-')}" or "${marker('Flows ')}"): use a test database, and clear them out now and then`] : [])];
   const verdict = await verify(dialect, project.root, spec, secrets, run);
   if (verdict.ran && !verdict.ok) {
     rmSync(spec);

@@ -17,7 +17,7 @@ export type Step =
   | { do: 'open'; path: string }
   | { do: 'wait'; ms: number }
   | { do: 'waitText'; text: string }
-  | { do: 'fill'; how: How; text: string; value: string; secret: boolean; gen?: Gen }
+  | { do: 'fill'; how: How; text: string; value: string; secret: boolean; key?: string; gen?: Gen }
   | { do: 'click'; how: How; text: string; within?: string; first?: boolean; calls?: Call[] }
   | { do: 'expectText'; text: string }
   | { do: 'expectUrl'; path: string };
@@ -185,7 +185,7 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
       if (named !== undefined && !password && !SECRET.test(step.text) && type !== 'email' && !IDENTITY.test(step.text)) throw new FlowsError(`${named} is a secret, and "${step.text}" is not a password field`);
       await locator.fill(value);
       // Passwords and who-you-log-in-as are never written to the test: it reads them from flows.env when it runs.
-      return [{ ...step, value, how, secret: named !== undefined || password || type === 'email' || IDENTITY.test(step.text) }];
+      return [{ ...step, value, how, ...(named === undefined ? {} : { key: named }), secret: named !== undefined || password || type === 'email' || IDENTITY.test(step.text) }];
     }
     case 'click': {
       const { how, locator, first, text: full } = await find(scopeOf(page, step.within), CLICKABLE, step.text, true);
@@ -217,6 +217,8 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
 
 export const q = (text: string) => JSON.stringify(text);
 export const ENV = (text: string) => `FLOWS_${text.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+// The key a fill's value is kept under in flows.env: its own when two fields of one name held different values.
+export const keyOf = (step: { text: string; key?: string }): string => step.key ?? ENV(step.text);
 
 const CODE: Record<How, (text: string) => string> = {
   label: (text) => `page.getByLabel(${q(text)}, { exact: true })`,
@@ -237,7 +239,7 @@ export function lineOf(step: Step, relative = false): string {
     case 'waitText':
       return `await page.getByText(${q(step.text)}).first().waitFor();`;
     case 'fill':
-      return `await ${CODE[step.how](step.text)}.fill(${step.gen ? `generated.${step.gen.kind}` : step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value)});`;
+      return `await ${CODE[step.how](step.text)}.fill(${step.gen ? `generated.${step.gen.kind}` : step.secret ? `process.env.${keyOf(step)} ?? ''` : q(step.value)});`;
     case 'click':
       return `await ${step.within === undefined ? CODE[step.how](step.text) : CODE[step.how](step.text).replace(/^page\./, `page.locator(${q(SCOPE)}).filter({ hasText: ${q(step.within)} }).last().`)}${step.first === true ? '.first()' : ''}.click();`;
     case 'expectText':

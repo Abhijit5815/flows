@@ -199,3 +199,26 @@ test('{email} fills a made-up value within the field limits, "?" asks, and the s
     server.close();
   }
 });
+
+test('two different values for one field name get their own keys, and the saved test loads flows.env itself', { skip: browserSkip !== false && browserSkip }, async () => {
+  for (const key of ['FLOWS_EMAIL', 'FLOWS_EMAIL_2', 'FLOWS_PASSWORD']) delete process.env[key];
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(page('<label>Email <input name="email"></label><label>Password <input type="password"></label><button>Go</button>')));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const project = tempProject(mkdtempSync(join(tmpdir(), 'flows-agent-')));
+  const input = new PassThrough();
+  const out: string[] = [];
+  try {
+    const run = runAgent(project, `http://127.0.0.1:${(server.address() as { port: number }).port}/`, { input, log: (line) => out.push(line) });
+    input.end(['fill Email with first@x.test', 'fill Email with second@x.test', 'fill Password with hunter2', 'click Go', 'save two emails', 'quit'].join('\n'));
+    await run;
+    assert.match(readFileSync(`${project.root}/flows.env`, 'utf8'), /FLOWS_EMAIL=first@x\.test\nFLOWS_EMAIL_2=second@x\.test\n/);
+    const spec = readFileSync(`${regressionDir(project)}/two-emails.spec.ts`, 'utf8');
+    assert.ok(spec.includes('process.env.FLOWS_EMAIL ??') && spec.includes('process.env.FLOWS_EMAIL_2 ??'), spec);
+    assert.ok(!spec.includes('first@x.test') && !spec.includes('second@x.test') && !spec.includes('hunter2'));
+    assert.match(spec, /process\.loadEnvFile\("\.\.\/flows\.env"\)|process\.loadEnvFile\("flows\.env"\)/); // Playwright does not read it by itself
+  } finally {
+    for (const key of ['FLOWS_EMAIL', 'FLOWS_EMAIL_2', 'FLOWS_PASSWORD']) delete process.env[key];
+    server.close();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});

@@ -2,7 +2,7 @@ import type { Page } from 'playwright-core';
 import type { Project } from '../config/project.ts';
 import { launchBrowser, newContext } from '../live/browser.ts';
 import { gitState } from '../ingest/gitstate.ts';
-import { ENV, perform, shown, type Step } from './agent.ts';
+import { keyOf, perform, shown, type Step } from './agent.ts';
 import { loadSite, saveSite } from './knowledge.ts';
 import { snapshotOf } from './session.ts';
 import { loadRecorded, saveFlow, type Recorded, type Runner } from './suite.ts';
@@ -66,12 +66,12 @@ export async function healFlows(project: Project, opts: { names?: readonly strin
   try {
     for (const saved of all) {
       // The password was never saved with the flow: it comes from the environment, as it does in the test.
-      const missing = saved.steps.flatMap((step) => (step.do === 'fill' && step.secret && process.env[ENV(step.text)] === undefined ? [ENV(step.text)] : []));
+      const missing = saved.steps.flatMap((step) => (step.do === 'fill' && step.secret && process.env[keyOf(step)] === undefined ? [keyOf(step)] : []));
       if (missing.length > 0) {
         out.push({ name: saved.name, status: 'skipped', changes: [], why: `${[...new Set(missing)].join(', ')} not set` });
         continue;
       }
-      const withSecrets: Recorded = { ...saved, steps: saved.steps.map((step) => (step.do === 'fill' && step.secret ? { ...step, value: process.env[ENV(step.text)] ?? '' } : step)) };
+      const withSecrets: Recorded = { ...saved, steps: saved.steps.map((step) => (step.do === 'fill' && step.secret ? { ...step, value: process.env[keyOf(step)] ?? '' } : step)) };
       const page = await (await newContext(browser)).newPage();
       log(`  replaying "${saved.name}"...`);
       const { steps, changes, broke } = await replay(page, withSecrets);

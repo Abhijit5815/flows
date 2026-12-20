@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { addRepo, categories, initProject, loadProject, LoginNameSchema, type Project, type Repo } from '../config/project.ts';
@@ -300,6 +300,14 @@ async function run(): Promise<void> {
         console.log(`Could not run "claude" here. Run this yourself, in ${root}:\n  claude ${add.map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' ')}`);
         process.exitCode = 1;
         return;
+      }
+      // The instruction sheet Claude reads about these tools, in the project's own .claude/skills (kept if already there).
+      const sheet = join(import.meta.dirname, '..', '..', 'skill', 'flows', 'SKILL.md');
+      const target = join(root, '.claude', 'skills', 'flows', 'SKILL.md');
+      if (existsSync(sheet) && !existsSync(target)) {
+        mkdirSync(dirname(target), { recursive: true });
+        copyFileSync(sheet, target);
+        console.log(`Added the Flows skill sheet at ${target}.`);
       }
       console.log(`Done. Open Claude in ${root} and say: "start Flows on http://localhost:3000 and log in".\nValues you type go to flows.env here (never committed). Passwords are asked for in the browser box, not in the chat.`);
       return;

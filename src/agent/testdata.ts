@@ -39,12 +39,14 @@ export type Kind = (typeof KINDS)[number];
 export type Gen = { kind: Kind; limit?: number; min?: number; max?: number };
 
 // Each as the code a test runs, so the recording and the test make the same kind of value.
+// FLOWS_MARKER=off drops the "flows" word from made-up values (they stay unique, but are harder to find and clear).
+export const marker = (word: string): string => (process.env.FLOWS_MARKER === 'off' ? '' : word);
 const TAG = '${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}';
 const CODE: Record<Kind, (gen: Gen) => string> = {
-  email: () => `\`flows-${TAG}@example.test\``, // a reserved domain: nothing is ever sent to a real address
-  name: () => `\`Flows ${TAG}\``,
+  email: () => `\`${marker('flows-')}${TAG}@example.test\``, // a reserved domain: nothing is ever sent to a real address
+  name: () => `\`${marker('Flows ')}${TAG}\``,
   phone: () => `String(9e9 + Math.floor(Math.random() * 1e9))`,
-  text: () => `\`Flows test ${TAG}\``,
+  text: () => `\`${marker('Flows ')}test ${TAG}\``,
   number: ({ min = 1, max = 1000 }) => `String(${min} + Math.floor(Math.random() * ${max - min + 1}))`,
   date: () => `new Date().toISOString().slice(0, 10)`,
   password: () => `\`Fl0ws-${TAG}-A1!\``,

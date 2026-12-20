@@ -66,6 +66,13 @@ test('made-up data fits the field, is fresh in the test, and one kind is one val
   assert.equal(spokenGen('a random email address'), 'email');
   assert.equal(spokenGen('some dummy name'), 'name');
   assert.equal(spokenGen('hunter2'), undefined);
+  process.env.FLOWS_MARKER = 'off'; // the switch: unique, but without the word that makes them findable
+  try {
+    assert.doesNotMatch(genValue({ kind: 'email' }), /flows/);
+    assert.doesNotMatch(genValue({ kind: 'name' }), /Flows/);
+  } finally {
+    delete process.env.FLOWS_MARKER;
+  }
 });
 
 test('flows.env keeps a value once, never from the environment, and a quote it cannot store is refused', async () => {

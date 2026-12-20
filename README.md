@@ -89,7 +89,8 @@ Flows has no microphone and no model of its own: speech-to-text is Claude's job.
 
 ```bash
 cd my-app
-flows setup        # once: connects Claude in this folder to Flows (it runs `claude mcp add flows ...` for you)
+flows setup        # once: connects Claude in this folder to Flows (it runs `claude mcp add flows ...` for you
+                   # and adds the skill sheet to .claude/skills/flows)
 ```
 
 Then say "open the app, log in as Ananya, open Explore Ideas, and save that as a flow". Claude calls these tools:
@@ -118,13 +119,15 @@ A test never holds the values you typed. Two kinds:
   `fill Password with ?` and, if the value is not known yet, the Flows box in the browser asks for it, masked: it goes to
   the page and `flows.env` and never to the chat or Claude. A value you type outright (`fill Email with me@x.test`) is
   moved into `flows.env` too. Another file for another environment: `FLOWS_ENV_FILE=flows.staging.env`.
-  Playwright does not read `.env` files by itself, so run the test with `node --env-file=flows.env node_modules/.bin/playwright test`
-  (or load the file in your config); the test's first line says so.
+  The saved test loads `flows.env` itself (Playwright does not read env files), so `npx playwright test` just works.
+  Two different values for fields of one name (a sign-up email, then a login email) get keys of their own
+  (`FLOWS_EMAIL`, `FLOWS_EMAIL_2`).
 - **Made up by Flows: a new email, a name, a number.** `fill Email with {email}` (also `{name}`, `{phone}`, `{text}`,
   `{number}`, `{date}`, `{password}`; or say "a random email"). The value fits the field (type, `maxlength`, `min`/`max`),
   carries a `flows` marker and uses the reserved `example.test` domain, so nothing is sent to a real address. The test
   makes a fresh value on every run, and one kind is one value within a flow (sign up with it, then log in with it).
-  Each run leaves such rows in the app's database: use a local or test database.
+  Each run leaves such rows in the app's database: use a local or test database, and clear them out now and then.
+  `FLOWS_MARKER=off` drops the `flows` word from the values (they stay unique, but are harder to find).
 
 Text you only check on screen ("Welcome back") stays as written: it is an expectation, not data.
 

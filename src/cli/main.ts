@@ -31,8 +31,11 @@ import { listFiles } from '../ingest/files.ts';
 import { isSource } from '../ingest/match.ts';
 import { CoverageSchema, scanRepo } from '../ingest/pipeline.ts';
 import { checksOf, loadChecks, saveChecks, verifyLocators } from '../live/locators.ts';
-import { loginByHand, sessionFile } from '../live/login.ts';
+import { envCredentials, loginByHand, sessionFile } from '../live/login.ts';
+import { requireTestHost } from '../live/writes.ts';
+import { runApiFlows, summary } from '../run/api-runner.ts';
 import { planOf } from '../engine/plan.ts';
+import { runAgent } from '../agent/session.ts';
 import { createdIn } from '../live/ledger.ts';
 import { runReset } from '../live/writes.ts';
 import { loadRuns, runDir } from '../live/run.ts';
@@ -76,6 +79,12 @@ const USAGE = `usage: flows <command> [--project <dir>]
                                            and run explorer.reset before and after
                                            its flows with source; --as signs in with the saved session of
                                            "flows login" or the env credentials in explorer.logins.<name>
+  run <url> [--as <name>] [--allow-writes] [--out file]
+                                           run the API flows against the app as pass/fail cases; exit 1 on a failure.
+                                           Writes only with --allow-writes, and only on a test host
+  agent <url> [--as <name>] [--auto]                open the app in a visible browser and do what you tell it, line by line (open, wait,
+                                           fill, click, expect); "save <name>" writes the steps to flows-regression/ as a
+                                           Playwright test. Not read-only: it does what you say
   login <url> --as <name>                  log in by hand in a browser window; the session is kept, locally, for
                                            "flows explore --as <name>"
   inspect [<url>] [--as <name>] [--flow <id>]   use the app by hand in a browser window (the inspector: nothing is
@@ -127,6 +136,7 @@ const parsed = (() => {
     out: { type: 'string' },
     as: { type: 'string' },
     headed: { type: 'boolean', default: false },
+    auto: { type: 'boolean', default: false },
     changed: { type: 'boolean', default: false },
     flow: { type: 'string' },
     'base-url': { type: 'string' },
@@ -741,6 +751,21 @@ async function run(): Promise<void> {
       console.log(`${count('verified')} verified, ${count('missing')} missing, ${count('ambiguous')} ambiguous, ${count('skipped')} skipped; "flows export" now carries these`);
       return;
     }
+    case 'run': {
+      // The API flows as pass/fail cases against a running app; exits 1 if any case fails (see run/api-runner.ts).
+      if (!sub) throw new FlowsError('usage: flows run <url> [--as <name>] [--allow-writes] [--out results.json]');
+      const project = withRepos(loadProject(root));
+      const sets = project.config.repos.map((repo) => loadFlows(project, repo));
+      if (sets.some((set) => set === undefined)) throw new FlowsError('some repos have no flows yet; run "flows scan"');
+      if (values['allow-writes']) requireTestHost(sub, project.config.explorer.test_hosts);
+      const name = loginName();
+      const exported = exportFlows(sets.flatMap((set) => set ?? []), categories(project.config), false);
+      const results = await runApiFlows({ baseUrl: sub, flows: exported.flows, allowWrites: values['allow-writes'], ...(name === undefined ? {} : { credentials: envCredentials(project.config.explorer, name) }), log: console.log });
+      if (values.out !== undefined) writeJsonAtomic(resolve(values.out), results, 2);
+      console.log(summary(results));
+      if (results.some((one) => one.outcome === 'fail')) process.exitCode = 1;
+      return;
+    }
     case 'cleanup': {
       // Hands the project's own cleanup command the list of what Flows wrote, and nothing else. Flows deletes nothing itself.
       const project = loadProject(root);
@@ -786,6 +811,9 @@ async function run(): Promise<void> {
       if (runs.length === 0) console.log('no live runs yet');
       return;
     }
+    case 'agent':
+      if (!sub) throw new FlowsError('usage: flows agent <url> [--as <name>] [--auto]');
+      return await runAgent(loadProject(root), sub, { as: loginName(), auto: values.auto });
     case 'explore':
       if (!sub) throw new FlowsError('usage: flows explore <url> [--as <name>] [--headed]');
       return await exploreLive(loadProject(root), sub);

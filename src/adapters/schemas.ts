@@ -17,16 +17,41 @@ export function isSchema(declaration: Node, depth = 0): boolean {
   return source !== undefined && isSchema(source, depth + 1);
 }
 
-// A field's Zod chain, z.string().email().min(8).optional(): the base type, then every other link as a rule.
-function fieldOf(name: string, value: Node): Field {
+// A constant a rule names (min(LIMITS.MAX), enum(SECTORS)) as its value, when TypeScript can tell: a literal number or
+// string, or a tuple of them. Anything else stays as written.
+function valueOf(arg: Node): string {
+  const text = arg.getText().replace(/\s+/g, ' ');
+  if (!Node.isIdentifier(arg) && !Node.isPropertyAccessExpression(arg)) return text;
+  const type = arg.getType();
+  const literal = type.getLiteralValue();
+  if (typeof literal === 'number' || typeof literal === 'string') return JSON.stringify(literal);
+  if (type.isTuple()) {
+    const values = type.getTupleElements().map((element) => element.getLiteralValue());
+    if (values.every((value) => typeof value === 'number' || typeof value === 'string')) return JSON.stringify(values);
+  }
+  return text;
+}
+
+// A field's Zod chain, z.string().email().min(8).optional(): the base type, then every other link as a rule. A base that
+// is a schema defined in the file (const emailField = z.string().email()) is followed, so its type and rules count too.
+function fieldOf(name: string, value: Node, depth = 0): Field {
   const chain: string[] = [];
   let base = value;
   while (Node.isCallExpression(base)) {
     const callee = base.getExpression();
     if (!Node.isPropertyAccessExpression(callee)) break;
-    const args = base.getArguments().map((arg) => arg.getText().replace(/\s+/g, ' ')).join(', ');
-    chain.unshift(args === '' ? callee.getName() : args.length <= (callee.getName() === 'enum' ? 400 : 60) ? `${callee.getName()}(${args})` : `${callee.getName()}(…)`);
+    // literal(true, { error: "…" }): the value is the first argument; the rest is a message.
+    const args = base.getArguments().slice(0, callee.getName() === 'literal' ? 1 : undefined).map(valueOf).join(', ');
+    chain.unshift(args === '' ? callee.getName() : args.length <= (callee.getName() === 'enum' ? 4000 : 60) ? `${callee.getName()}(${args})` : `${callee.getName()}(…)`);
     base = callee.getExpression();
+  }
+  if (Node.isIdentifier(base) && importOf(base)?.module !== 'zod' && depth < 4) {
+    const definition = base.getDefinitionNodes()[0];
+    const initializer = Node.isVariableDeclaration(definition) ? definition.getInitializer() : undefined;
+    const inner = initializer !== undefined && isSchema(definition as Node) ? fieldOf(name, initializer, depth + 1) : undefined;
+    if (inner !== undefined && !/^(object|record|array|union|lazy|discriminatedUnion)$/.test(inner.type)) {
+      return { name, type: inner.type, required: inner.required && !chain.some((rule) => rule === 'optional' || rule === 'nullish' || rule.startsWith('default(')), rules: [...inner.rules.filter((rule) => rule !== 'optional'), ...chain.filter((rule) => rule !== 'optional')] };
+    }
   }
   // From z the first link is the type (string, enum([...])); otherwise the base is another schema, used as the type.
   const [type, ...rules] = Node.isIdentifier(base) && importOf(base)?.module === 'zod' && chain.length > 0 ? chain : [base.getText(), ...chain];
@@ -109,6 +134,13 @@ export function dtoFields(declaration: Node, depth = 0): Field[] | undefined {
 // The request-schema node for a schema a route validates, or undefined when the expression is not a schema.
 export function schemaNode(resolver: Resolver, graph: GraphBuilder, expression: Node, env?: Env): string | undefined {
   const declaration = resolver.declaration(expression, env);
+  if (declaration === undefined && Node.isCallExpression(expression)) {
+    // A schema built in the call itself, validateBody(baseSchema.extend({ captcha: z.string() })): named by what it derives from.
+    const inline = zodFields(expression);
+    if (inline === undefined || inline.length === 0) return undefined;
+    const name = expression.getExpression().getText().replace(/\s+/g, ' ');
+    return graph.add(keyOf(expression), { kind: 'request-schema', name, ...resolver.where(expression), attrs: { name, fields: inline } });
+  }
   if (declaration === undefined || !isSchema(declaration)) return undefined;
   const name = qualifiedName(declaration) ?? declaration.getText();
   const fields = zodFields(declaration) ?? dtoFields(declaration);

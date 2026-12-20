@@ -8,7 +8,24 @@ export function exampleValue(field: Field, prefix = ''): unknown {
   const choice = field.rules.find((r) => r.startsWith('enum('));
   if (choice !== undefined) return /['"]([^'"]+)['"]/.exec(choice)?.[1]; // the first allowed value; undefined when the list was too long to keep
   if (field.type === 'record' || field.type === 'object') return {};
-  if (field.type === 'array') return [];
+  // An array's items are not described, so a list that must hold something cannot be given one: left out and named.
+  if (field.type === 'array') {
+    const count = Number(/^min\((\d+)\)$/.exec(field.rules.find((r) => /^min\(\d/.test(r)) ?? '')?.[1] ?? 0);
+    if (count === 0) return [];
+    // Items Flows can read from the rule itself: a list of one enum's values, or of strings.
+    const item = /^array\(z\.enum\(\[\s*['"]([^'"]+)/.exec(field.rules[0] ?? '')?.[1];
+    if (item !== undefined) return [item];
+    const text = /^array\(z\.string\(\)(.*)\)$/s.exec(field.rules[0] ?? '')?.[1];
+    if (text === undefined) return undefined;
+    return Array.from({ length: count }, (_, i) => (text.includes('.uuid()') ? `123e4567-e89b-42d3-a456-42661417400${i}` : `test${i}`));
+  }
+  if (field.type === 'literal') {
+    try {
+      return JSON.parse(/^literal\((.*)\)$/s.exec(field.rules[0] ?? '')?.[1] ?? '');
+    } catch {
+      return undefined;
+    }
+  }
   const rule = (name: string) => field.rules.find((r) => r === name || r.startsWith(`${name}(`));
   const arg = (name: string) => Number(/\((-?\d+(?:\.\d+)?)\)/.exec(rule(name) ?? '')?.[1]);
   const fixed = field.rules.find((r) => r.startsWith('default('));
@@ -20,7 +37,7 @@ export function exampleValue(field: Field, prefix = ''): unknown {
     return rule('int') !== undefined ? Math.ceil(value) : value;
   }
   if (field.type === 'boolean') return true;
-  if (rule('email') !== undefined) return 'test.user@example.com';
+  if (rule('email') !== undefined || /e-?mail/i.test(field.name)) return 'test.user@example.com';
   if (rule('url') !== undefined) return 'https://example.com';
   if (rule('uuid') !== undefined) return '123e4567-e89b-42d3-a456-426614174000';
   // min(SOME_CONSTANT) is a length Flows could not read: a generous 40 is more likely to pass than 1.

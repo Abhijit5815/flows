@@ -12,8 +12,9 @@ import type { Graph } from '../graph/schema.ts';
 import { loadGraph } from '../graph/store.ts';
 import { scanRepo } from '../ingest/pipeline.ts';
 import { openProject } from '../config/auto.ts';
-import { loadRecorded } from '../agent/suite.ts';
-import { gapsOf } from '../engine/gaps.ts';
+import { healFlows } from '../agent/heal.ts';
+import { gapLines } from '../agent/report.ts';
+import { serve } from '../mcp/server.ts';
 import { loginByHand, sessionFile } from '../live/login.ts';
 import { planOf } from '../engine/plan.ts';
 import { runAgent } from '../agent/session.ts';
@@ -26,8 +27,11 @@ const USAGE = `usage: flows <command> [--project <dir>]
   repo add <path> --role web|api           register a repo folder (repo list shows them)
   scan                                     find the flows in each repo's code
   show flows [--json]                      the flows found, each step with the code behind it
-  agent <url> [--as <name>] [--auto]       open the app and tell it what to do, in your own words (typed or
+  agent <url> [--as <name>] [--auto] [--speak]  open the app and tell it what to do, in your own words (typed or
                                            spoken); "save <name>" adds it to the regression suite as a Playwright test
+  mcp                                      let Claude (terminal or desktop) drive the agent as tools; you talk to Claude
+  heal [name] [--show]                     replay your saved flows against the app; fix the ones whose buttons or fields were
+                                           renamed, rewrite their tests, and say which need a person
   gaps                                     which found flows your saved flows cover, which they don't, and where they go
                                            that the code doesn't know
   login <url> --as <name>                  log in by hand once; the agent and its tests reuse the session
@@ -58,6 +62,8 @@ const parsed = (() => {
     as: { type: 'string' },
     headed: { type: 'boolean', default: false },
     auto: { type: 'boolean', default: false },
+    show: { type: 'boolean', default: false },
+    speak: { type: 'boolean', default: false },
     changed: { type: 'boolean', default: false },
     flow: { type: 'string' },
     'base-url': { type: 'string' },
@@ -219,9 +225,10 @@ function show(project: Project, what: string): void {
 }
 
 // The project here, made on the spot (and told so) when there is none yet.
-function setUp(): Project {
+// quiet: stdout belongs to a protocol (the MCP server), so say it on stderr.
+function setUp(quiet = false): Project {
   const { project, added } = openProject(root);
-  if (added.length > 0) console.log(`no .flows/config.json here, so I made one and registered:\n${added.map((line) => `  ${line}`).join('\n')}`);
+  if (added.length > 0) (quiet ? console.error : console.log)(`no .flows/config.json here, so I made one and registered:\n${added.map((line) => `  ${line}`).join('\n')}`);
   return project;
 }
 
@@ -249,14 +256,7 @@ async function run(): Promise<void> {
       if (!sub) throw new FlowsError('usage: flows show <kind> [--json], e.g. flows show routes');
       return show(withRepos(setUp()), sub);
     case 'gaps': {
-      const project = withRepos(setUp());
-      const sets = project.config.repos.map((repo) => loadFlows(project, repo));
-      if (sets.some((set) => set === undefined)) throw new FlowsError('some repos have no flows yet; run "flows scan"');
-      const recorded = loadRecorded(project);
-      const gaps = gapsOf(sets.flatMap((set) => set?.flows ?? []), recorded);
-      console.log(`${gaps.covered.length} of ${gaps.covered.length + gaps.uncovered.length} flows are covered by ${recorded.length} saved flow(s)`);
-      for (const flow of gaps.uncovered) console.log(`  not covered  ${flow.id}  ${flow.name}${flow.destructive === 'no' ? '' : '  (changes data: held for review)'}`);
-      for (const { page, by } of gaps.unknown) console.log(`  not in the code  ${page}  (saved flow "${by}"): the code changed, was not scanned, or the page is new`);
+      for (const line of gapLines(withRepos(setUp()))) console.log(line);
       return;
     }
     case 'export': {
@@ -290,7 +290,20 @@ async function run(): Promise<void> {
     }
     case 'agent':
       if (!sub) throw new FlowsError('usage: flows agent <url> [--as <name>] [--auto]');
-      return await runAgent(setUp(), sub, { as: loginName(), auto: values.auto });
+      return await runAgent(setUp(), sub, { as: loginName(), auto: values.auto, speak: values.speak });
+    case 'mcp':
+      return await serve(setUp(true));
+    case 'heal': {
+      const project = loadProject(root);
+      const results = await healFlows(project, { names: sub ? [sub, ...rest] : [], show: values.show, log: console.log });
+      if (results.length === 0) console.log('no saved flows yet: record one with "flows agent <url>"');
+      for (const each of results) {
+        console.log(`${{ fine: 'fine   ', healed: 'healed ', broken: 'BROKEN ', skipped: 'skipped' }[each.status]}  ${each.name}${each.why === undefined ? '' : `: ${each.why}`}`);
+        for (const change of each.changes) console.log(`          ${change}`);
+      }
+      if (results.some((each) => each.status === 'broken')) process.exitCode = 1;
+      return;
+    }
     case 'login': {
       const name = loginName();
       if (!sub || name === undefined) throw new FlowsError('usage: flows login <url> --as <name>');

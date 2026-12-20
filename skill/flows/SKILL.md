@@ -10,7 +10,12 @@ If `flows` isn't on the PATH, run it as `node <flows checkout>/src/cli/main.ts`.
 1. `flows scan` sets the project up itself (it finds the apps in the folder); `flows repo add <folder> --role web|api` only to point at another.
 2. `flows scan` finds the flows from source; `flows show flows` lists them, each step with the code behind it;
    `flows ui` shows them and the saved tests on a page.
-3. To record a flow by what the user says: run `flows agent <url>` (optionally `--as <login>` after
+3. **Preferred, when Flows is registered as MCP tools** (`claude mcp add flows -- node <flows checkout>/src/cli/main.ts mcp`,
+   run from the project): use the tools `start`, `do`, `look`, `save`, `heal`, `gaps`, `end`. The user speaks (or types) to you; you plan and
+   call them; Flows drives a visible browser. Call `look` before guessing names, send exact `commands` to `do`, and answer in one to
+   three short plain sentences, because your reply may be read aloud. Speech transcripts mishear ("sine in"): use the page's real names.
+   For a password write `fill Password with $FLOWS_PASSWORD` (Flows reads the environment; never ask for or say it).
+   Otherwise, to record a flow by what the user says: run `flows agent <url>` (optionally `--as <login>` after
    `flows login <url> --as <login>`), turn what the user says into its commands one per line
    (`open /login`, `fill Email with a@b.c`, `click Sign in`, `wait 2`, `wait for Welcome`, `expect Welcome back`,
    `look` (lists the page's fields and buttons: use it to plan), `save <name>`, `undo`, `quit`) and read its replies. A line that fails is not recorded, so say so and ask.

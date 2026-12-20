@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Project } from '../config/project.ts';
 import { FlowsError } from '../shared/errors.ts';
-import { ENV, lineOf, q, slug, type Step } from './agent.ts';
+import { ENV, HOWS, lineOf, q, slug, type Step } from './agent.ts';
 import { importPath, profileOf, type Dialect, type Unit } from './dialect.ts';
 
 // The regression suite Flows keeps for a project: one <name>.flow.json per recorded flow in flows-regression/ (the
@@ -18,8 +18,8 @@ const StepSchema = z.discriminatedUnion('do', [
   z.object({ do: z.literal('open'), path: z.string() }),
   z.object({ do: z.literal('wait'), ms: z.number() }),
   z.object({ do: z.literal('waitText'), text: z.string() }),
-  z.object({ do: z.literal('fill'), how: z.enum(['label', 'placeholder', 'name', 'button', 'link', 'text']), text: z.string(), value: z.string(), secret: z.boolean() }),
-  z.object({ do: z.literal('click'), how: z.enum(['label', 'placeholder', 'name', 'button', 'link', 'text']), text: z.string(), calls: z.array(CallSchema).optional() }),
+  z.object({ do: z.literal('fill'), how: z.enum(HOWS), text: z.string(), value: z.string(), secret: z.boolean() }),
+  z.object({ do: z.literal('click'), how: z.enum(HOWS), text: z.string(), within: z.string().optional(), first: z.boolean().optional(), calls: z.array(CallSchema).optional() }),
   z.object({ do: z.literal('expectText'), text: z.string() }),
   z.object({ do: z.literal('expectUrl'), path: z.string() }),
 ]);
@@ -40,18 +40,26 @@ const camel = (name: string) => name.charAt(0).toLowerCase() + name.slice(1);
 const usesExpect = (steps: readonly Step[]) => steps.some((step) => step.do === 'expectText' || step.do === 'expectUrl');
 
 // A unit (a page-object method or helper) that does exactly these steps, with the values to hand it.
-function call(unit: Unit, window: readonly Step[]): { args: string[] } | undefined {
+function call(unit: Unit, window: readonly Step[]): { args: string[]; secrets: string[] } | undefined {
   if (unit.ops.length !== window.length) return undefined;
   const args: string[] = [];
+  const secrets: string[] = [];
   for (const [k, op] of unit.ops.entries()) {
     const step = window[k];
+    if (op.act === 'goto') {
+      if (step?.do !== 'open' || step.path.split('?')[0] !== op.text.split('?')[0]) return undefined;
+      continue;
+    }
     if (op.unknown || step === undefined || norm(op.text) !== norm(step.do === 'fill' || step.do === 'click' ? step.text : '')) return undefined;
     if (op.act === 'fill') {
       if (step.do !== 'fill' || !op.field || (op.literal !== undefined && op.literal !== step.value)) return undefined;
-      if (op.param !== undefined) args[op.param] = step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value);
-    } else if (step.do !== 'click' || op.field) return undefined;
+      if (op.param !== undefined) {
+        args[op.param] = step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value);
+        if (step.secret) secrets.push(ENV(step.text));
+      }
+    } else if (step.do !== 'click' || op.field || step.within !== undefined || step.first === true) return undefined;
   }
-  return args.length === unit.params.length && args.every((arg) => arg !== undefined) ? { args } : undefined;
+  return args.length === unit.params.length && args.every((arg) => arg !== undefined) ? { args, secrets } : undefined;
 }
 
 export type Emitted = { code: string; reused: string[]; secrets: string[] };
@@ -64,17 +72,21 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
   const imports = new Map<string, Set<string>>();
   const instances = new Map<string, string>();
   const reused: string[] = [];
+  const secrets = new Set<string>();
   for (let i = 0; i < steps.length; ) {
     const hit = units.flatMap((unit) => {
       const found = call(unit, steps.slice(i, i + unit.ops.length));
       return found === undefined ? [] : [{ unit, ...found }];
     })[0];
     if (hit === undefined) {
-      body.push(lineOf(steps[i] as Step, relative));
+      const step = steps[i] as Step;
+      if (step.do === 'fill' && step.secret) secrets.add(ENV(step.text));
+      body.push(lineOf(step, relative));
       i++;
       continue;
     }
     const { unit, args } = hit;
+    for (const name of hit.secrets) secrets.add(name);
     const from = importPath(specFile, unit.file);
     imports.set(from, (imports.get(from) ?? new Set()).add(unit.className ?? unit.name));
     if (unit.className === undefined) body.push(`await ${unit.name}(${['page', ...args].join(', ')});`);
@@ -83,10 +95,9 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
       instances.set(variable, unit.className);
       body.push(`await ${variable}.${unit.name}(${args.join(', ')});`);
     }
-    reused.push(unit.className === undefined ? `${unit.name}()` : `${unit.className}.${unit.name}()`);
+    reused.push(`${unit.className === undefined ? unit.name : `${unit.className}.${unit.name}`}()${unit.also === undefined ? '' : ` (it also calls ${unit.also.join(', ')})`}`);
     i += unit.ops.length;
   }
-  const secrets = [...new Set(steps.flatMap((step) => (step.do === 'fill' && step.secret ? [ENV(step.text)] : [])))];
   const testModule = dialect.module.startsWith('/') ? importPath(specFile, dialect.module) : dialect.module;
   const needExpect = usesExpect(steps) && !dialect.names.includes('expect');
   const indent = dialect.describe ? '    ' : '  ';
@@ -98,7 +109,7 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
   ];
   const code = [
     `// Recorded by "flows agent". Run it: npx playwright test`,
-    ...(secrets.length === 0 ? [] : [`// Set before running: ${secrets.join(', ')} (passwords are never written to this file)`]),
+    ...(secrets.size === 0 ? [] : [`// Set before running: ${[...secrets].join(', ')} (passwords are never written to this file)`]),
     `import { ${dialect.names.join(', ')} } from '${testModule}';`,
     ...(needExpect ? [`import { expect } from '@playwright/test';`] : []),
     ...[...imports].map(([from, names]) => `import { ${[...names].join(', ')} } from '${from}';`),
@@ -107,31 +118,46 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
     ...(dialect.describe ? [`test.describe('Recorded flows', () => {`, ...test, `});`] : test),
     ``,
   ].join('\n');
-  return { code, reused, secrets };
+  return { code, reused, secrets: [...secrets] };
 }
 
 // Runs the new test once, when the project has Playwright installed and nothing the run needs is missing.
 export type Verdict = { ran: false; why: string } | { ran: true; ok: boolean; output: string };
-export type Runner = (cwd: string, file: string) => { status: number | null; output: string };
-const playwright: Runner = (cwd, file) => {
-  const result = spawnSync('npx', ['--no-install', 'playwright', 'test', file, '--reporter=line'], { cwd, encoding: 'utf8', timeout: 180_000, shell: process.platform === 'win32' });
-  return { status: result.status, output: `${result.stdout}${result.stderr}`.trim() };
-};
+export type Runner = (cwd: string, file: string) => Promise<{ status: number | null; output: string }>;
+// Not spawnSync: the app being recorded may be served from this very process, and must keep answering.
+const playwright: Runner = (cwd, file) =>
+  new Promise((done) => {
+    const child = spawn('npx', ['--no-install', 'playwright', 'test', file, '--reporter=line'], { cwd, shell: process.platform === 'win32' });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const timer = setTimeout(() => child.kill(), 180_000);
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      done({ status, output: output.trim() });
+    });
+    child.on('error', (error) => done({ status: 1, output: String(error) }));
+  });
 
-export function verify(dialect: Dialect, root: string, file: string, secrets: readonly string[], run: Runner = playwright): Verdict {
+export async function verify(dialect: Dialect, root: string, file: string, secrets: readonly string[], run: Runner = playwright): Promise<Verdict> {
   const cwd = dialect.configFile === undefined ? undefined : dirname(dialect.configFile);
   if (cwd === undefined) return { ran: false, why: 'the project has no playwright.config' };
   const installed = [cwd, root].some((dir) => existsSync(join(dir, 'node_modules', '@playwright', 'test')));
   if (!installed) return { ran: false, why: '@playwright/test is not installed here' };
   const missing = secrets.filter((name) => process.env[name] === undefined);
   if (missing.length > 0) return { ran: false, why: `${missing.join(', ')} not set` };
-  const { status, output } = run(cwd, file);
-  return { ran: true, ok: status === 0, output: output.split('\n').slice(-12).join('\n') };
+  const { status, output } = await run(cwd, file);
+  // Playwright could not start its browser (not installed for this version): nothing was learned about the test.
+  if (status !== 0 && /Executable doesn't exist|npx playwright install/.test(output)) return { ran: false, why: "Playwright's browser is not installed here (run: npx playwright install)" };
+  // The first failure, not the footer: Playwright's report ends with attachments and usage hints.
+  const lines = output.split('\n');
+  const first = lines.findIndex((line) => /^\s*1\) /.test(line));
+  return { ran: true, ok: status === 0, output: (first >= 0 ? lines.slice(first, first + 14) : lines.slice(-12)).join('\n') };
 }
 
 // Writes the flow file and its test. A test that was run and failed is not kept (the flow file is, so nothing said is
 // lost); one that could not be run is kept and says so.
-export function saveFlow(project: Project, name: string, steps: readonly Step[], origin: string, run?: Runner): { lines: string[]; spec?: string } {
+export async function saveFlow(project: Project, name: string, steps: readonly Step[], origin: string, run?: Runner): Promise<{ lines: string[]; spec?: string }> {
   if (slug(name) === '') throw new FlowsError('give the flow a name: save <name>');
   if (!steps.some((step) => step.do !== 'open')) throw new FlowsError('nothing to save yet: do something on the page first');
   const dialect = profileOf(project.root);
@@ -142,9 +168,9 @@ export function saveFlow(project: Project, name: string, steps: readonly Step[],
   mkdirSync(dirname(spec), { recursive: true });
   writeFileSync(spec, code);
   const flowFile = join(dir, `${slug(name)}.flow.json`);
-  const record = (kept: string | undefined) => writeFileSync(flowFile, `${JSON.stringify({ name, origin, saved: new Date().toISOString(), steps, ...(kept === undefined ? {} : { spec: resolve(kept) }) }, null, 2)}\n`);
+  const record = (kept: string | undefined) => writeFileSync(flowFile, `${JSON.stringify({ name, origin, saved: new Date().toISOString(), steps: steps.map((step) => (step.do === 'fill' && step.secret ? { ...step, value: '' } : step)), ...(kept === undefined ? {} : { spec: resolve(kept) }) }, null, 2)}\n`);
   const lines = [...(dialect.configFile === undefined ? [] : [`  written in this project's style (${dialect.module === '@playwright/test' ? 'standard imports' : 'your own test import'}${dialect.relativeGoto ? ', relative URLs' : ''})`]), ...(reused.length === 0 ? [] : [`  reused: ${[...new Set(reused)].join(', ')}`])];
-  const verdict = verify(dialect, project.root, spec, secrets, run);
+  const verdict = await verify(dialect, project.root, spec, secrets, run);
   if (verdict.ran && !verdict.ok) {
     rmSync(spec);
     record(undefined);

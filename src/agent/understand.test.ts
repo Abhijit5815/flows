@@ -77,3 +77,9 @@ test('a correction is learned, a password never is, and accuracy is counted', ()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a name on the page with a comma in it is not split into two clauses', () => {
+  const page = { fields: [], clickables: ['Alone, then ask for a review', 'Back'] };
+  assert.deepEqual(interpret('click Alone, then ask for a review', page).commands, ['click Alone, then ask for a review']);
+  assert.deepEqual(interpret('click alone, then ask for a review, then click back', page).commands, ['click Alone, then ask for a review', 'click Back']);
+});

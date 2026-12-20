@@ -34,9 +34,11 @@ flows agent http://localhost:3000    # tell it what to do
 | `flows init`, `flows repo add <path> --role web\|api` | Optional: `scan`, `ui` and `agent` register the apps in the folder (and subfolders up to two deep) themselves. Use these to point at one somewhere else. |
 | `flows scan` | Find the flows in each repo's code. Run it again after changes: it says which flows are new or changed. |
 | `flows show flows [--json]` | The flows, each step with its evidence, request fields, errors and selectors. |
+| `flows heal [name]` | Replay your saved flows against the running app. A button or field that was renamed is found under its new name, and the flow and its test are rewritten. What it cannot fix is listed for a person. |
 | `flows gaps` | Which found flows a saved flow covers (pages visited, buttons pressed, requests made), which are not covered, and pages your saved flows visit that the code doesn't have. |
 | `flows ui` | One local page: the flows in plain words and the tests you have saved. |
-| `flows agent <url> [--as <name>] [--auto]` | Open the app in a visible browser and tell it what to do (below). |
+| `flows agent <url> [--as <name>] [--auto] [--speak]` | Open the app in a visible browser and tell it what to do (below). |
+| `flows mcp` | Let Claude (terminal or desktop) drive the agent as tools (see "Talk to it through Claude"). |
 | `flows login <url> --as <name>` | Log in by hand once; `agent --as <name>` reuses the session. |
 | `flows export [--format plan] [--out file]` | The flows as JSON, or as a Markdown test plan for Playwright's planner agents. |
 
@@ -66,6 +68,10 @@ click Sign in; ...            <- shown in the box; fix it if it is wrong, clear 
   kept. Passwords are never written to it: the test reads `FLOWS_<FIELD>`.
 - `look` lists the page's fields and buttons, so you (or an assistant such as Claude Code, which can turn "add the
   lamp to the cart" into commands and send them one by one) can plan the next step. Flows itself plans nothing.
+- It keeps improving on the project it is pointed at. Per project it remembers your corrected phrases and where each
+  link you clicked led ("go to explore ideas" then works from any page). When the code has moved since the last session
+  it says so and points at `flows heal`. Everything is learned by rules from what you did, not by a model, and kept on
+  your machine.
 - The agent is not read-only: it does what you say, on the one site you started on.
 
 ## What a flow is
@@ -75,6 +81,39 @@ Each step cites the file and line it comes from, and Flows checks every claim ag
 cancel or reset something are held for your say-so. `flows export` carries, per step: the request body's fields and
 rules, an example body that passes them, the errors it can return, path parameters, how a session is carried, and
 selectors.
+
+## Talk to it through Claude
+
+Voice goes to Claude (terminal or desktop), Claude plans, and Flows is the tool that acts and answers in plain sentences.
+Flows has no microphone and no model of its own: speech-to-text is Claude's job.
+
+```bash
+cd my-app
+claude mcp add flows -- node <flows checkout>/src/cli/main.ts mcp   # once; add the skill in skill/flows too
+export FLOWS_PASSWORD=...                                           # secrets live in the environment, never in a test
+```
+
+Then say "open the app, log in as Ananya, open Explore Ideas, and save that as a flow". Claude calls these tools:
+
+| Tool | What it does |
+|---|---|
+| `start` | Open the app in a visible browser and say what is on the page. |
+| `do` | Do something: `say` (what the person said, acted on only when Flows is sure) or exact `commands`. A correction teaches Flows the phrase. |
+| `look` | The page's headings, fields, buttons and links, and the start of its text. |
+| `save` | Write the recorded steps as a test in the project's own Playwright style, and run it once. |
+| `heal`, `gaps` | The same as the commands above. |
+| `end` | Close the browser. |
+
+Commands write a password as `fill Password with $FLOWS_PASSWORD`: Flows reads it from the environment, so nobody
+has to say it. `flows agent <url> --speak` reads replies aloud with the OS voice instead.
+
+Controls are found by label, button, link, or ARIA role (radio, tab, menu item, checkbox, option, switch), and
+said loosely ("account menu" finds "Account menu VC").
+
+## Try it
+
+`npm run poc` starts a small demo shop and the agent in a temporary project. The floating panel (Alt+T to type) shows
+what Flows understood and runs it on Enter.
 
 ## Develop
 

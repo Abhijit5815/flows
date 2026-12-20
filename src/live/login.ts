@@ -9,7 +9,10 @@ import { launchBrowser, newContext } from './browser.ts';
 // credentials.
 
 // A saved session can sign someone in, so it lives in the cache, never in .flows/, and is never exported or printed.
-export const sessionFile = (project: Project, name: string): string => join(projectDataDir(project), 'sessions', `${name}.json`);
+export const sessionFile = (project: Project, name: string): string => {
+  if (!/^[\w-]+$/.test(name)) throw new FlowsError(`a login name is letters, digits, - and _, not "${name}"`);
+  return join(projectDataDir(project), 'sessions', `${name}.json`);
+};
 
 // Owner-only where the OS has POSIX modes; on Windows the user folder's own permissions apply.
 export async function saveSession(context: BrowserContext, file: string): Promise<void> {

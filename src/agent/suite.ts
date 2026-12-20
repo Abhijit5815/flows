@@ -108,7 +108,7 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
     `${dialect.describe ? '  ' : ''}});`,
   ];
   const code = [
-    `// Recorded by "flows agent". Run it: npx playwright test`,
+    `${MARK} Run it: npx playwright test`,
     ...(secrets.size === 0 ? [] : [`// Set before running: ${[...secrets].join(', ')} (passwords are never written to this file)`]),
     `import { ${dialect.names.join(', ')} } from '${testModule}';`,
     ...(needExpect ? [`import { expect } from '@playwright/test';`] : []),
@@ -125,13 +125,16 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
 export type Verdict = { ran: false; why: string } | { ran: true; ok: boolean; output: string };
 export type Runner = (cwd: string, file: string) => Promise<{ status: number | null; output: string }>;
 // Not spawnSync: the app being recorded may be served from this very process, and must keep answering.
+const MARK = '// Recorded by "flows agent".';
 const playwright: Runner = (cwd, file) =>
   new Promise((done) => {
-    const child = spawn('npx', ['--no-install', 'playwright', 'test', file, '--reporter=line'], { cwd, shell: process.platform === 'win32' });
+    const child = spawn('npx', ['--no-install', 'playwright', 'test', file, '--reporter=line'], { cwd, shell: process.platform === 'win32', detached: process.platform !== 'win32' });
     let output = '';
     child.stdout.on('data', (chunk) => (output += chunk));
     child.stderr.on('data', (chunk) => (output += chunk));
-    const timer = setTimeout(() => child.kill(), 180_000);
+    // The whole group, or the browser Playwright started keeps running after npx is gone.
+    const stop = () => (child.pid === undefined ? child.kill() : process.platform === 'win32' ? void spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) : process.kill(-child.pid, 'SIGKILL'));
+    const timer = setTimeout(stop, 180_000);
     child.on('close', (status) => {
       clearTimeout(timer);
       done({ status, output: output.trim() });
@@ -163,6 +166,8 @@ export async function saveFlow(project: Project, name: string, steps: readonly S
   const dialect = profileOf(project.root);
   const dir = regressionDir(project);
   const spec = join(dialect.testDir ?? dir, `${slug(name)}${dialect.extension}`);
+  // Never replace (or, if the new test fails, delete) a test somebody else wrote: only Flows' own files are rewritten.
+  if (existsSync(spec) && !readFileSync(spec, 'utf8').startsWith(MARK)) throw new FlowsError(`${spec} already exists and was not made by Flows, so I left it alone: save under another name`);
   const { code, reused, secrets } = emit(name, steps, origin, dialect, spec);
   mkdirSync(dir, { recursive: true });
   mkdirSync(dirname(spec), { recursive: true });

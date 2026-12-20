@@ -101,8 +101,11 @@ Then say "open the app, log in as Ananya, open Explore Ideas, and save that as a
 | `do` | Do something: `say` (what the person said, acted on only when Flows is sure) or exact `commands`. A correction teaches Flows the phrase. |
 | `look` | The page's headings, fields, buttons and links, and the start of its text. |
 | `save` | Write the recorded steps as a test in the project's own Playwright style, and run it once. |
-| `heal`, `gaps` | The same as the commands above. |
+| `heal`, `gaps` | The same as the commands above. `heal` replays flows for real, so it asks which flows (or "all") first. |
 | `end` | Close the browser. |
+
+Flows never overwrites a test it did not write, only types `$FLOWS_*` secrets into password fields, and will not
+guess at a button whose full name says delete, remove, pay and the like.
 
 Commands write a password as `fill Password with $FLOWS_PASSWORD`: Flows reads it from the environment, so nobody
 has to say it. `flows agent <url> --speak` reads replies aloud with the OS voice instead.

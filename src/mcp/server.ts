@@ -3,7 +3,8 @@ import type { Readable, Writable } from 'node:stream';
 import type { Project } from '../config/project.ts';
 import { describe, explain } from '../agent/agent.ts';
 import { healFlows } from '../agent/heal.ts';
-import { learn, record } from '../agent/learning.ts';
+import { loadRecorded } from '../agent/suite.ts';
+import { corrected, loadLessons, record } from '../agent/learning.ts';
 import { gapLines } from '../agent/report.ts';
 import { openSession, snapshotOf, type Session } from '../agent/session.ts';
 import { interpret } from '../agent/understand.ts';
@@ -20,7 +21,7 @@ const TOOLS = [
   { name: 'do', description: 'Do something in the browser. Either "say": what the person said, in their own words (Flows reads it and acts only when sure), or "commands": exact commands, e.g. "open /login", "fill Email with a@b.c", "click Sign in", "click Add to cart within Desk lamp", "expect Welcome", "wait 2", "undo". Prefer commands once you know the page from "look". Each success is recorded for the test. Never ask for or repeat a password: write it as fill Password with $FLOWS_PASSWORD and Flows reads it from the environment.', inputSchema: { type: 'object', properties: { say: text, commands: { type: 'array', items: text } } } },
   { name: 'look', description: 'What is on the current page: its headings, fields, buttons and links, and the start of its text.', inputSchema: { type: 'object', properties: {} } },
   { name: 'save', description: 'Save everything recorded so far as a regression test, in the project\'s own Playwright style, and run it once. Give it a short name.', inputSchema: { type: 'object', properties: { name: text }, required: ['name'] } },
-  { name: 'heal', description: 'Replay the saved flows against the running app and repair the ones whose buttons or fields were renamed. Optionally only the named ones.', inputSchema: { type: 'object', properties: { names: { type: 'array', items: text } } } },
+  { name: 'heal', description: 'Replay saved flows against the running app FOR REAL (logins, saves and deletes happen again) and repair the ones whose buttons or fields were renamed. Give the flow names, or all: true after the person agreed to replay everything.', inputSchema: { type: 'object', properties: { names: { type: 'array', items: text }, all: { type: 'boolean' } } } },
   { name: 'gaps', description: 'Which flows found in the code the saved flows cover, and which they do not.', inputSchema: { type: 'object', properties: {} } },
   { name: 'end', description: 'Close the browser and finish the session.', inputSchema: { type: 'object', properties: {} } },
 ] as const;
@@ -41,8 +42,8 @@ export function serve(project: Project, io: { input?: Readable; output?: Writabl
   };
   const here = async (s: Session) => describe(s.page.url(), await snapshotOf(s.page));
   const run = async (s: Session, commands: string[]) => {
-    const { value, said } = await s.capture(() => s.execute(commands));
-    return `${said.join(' ')}${value === 'failed' ? ' Stopped there.' : ''}\n${await here(s)}`;
+    const { value, said } = await s.turn(() => s.capture(() => s.execute(commands)));
+    return { status: value, text: `${said.join(' ')}${value === 'failed' ? ' Stopped there.' : ''}\n${await here(s)}` };
   };
 
   const tools: Record<string, (args: Args) => Promise<string>> = {
@@ -59,12 +60,10 @@ export function serve(project: Project, io: { input?: Readable; output?: Writabl
       const commands = list(args.commands);
       if (commands.length > 0) {
         const result = await run(s, commands);
-        if (lastSay !== undefined) {
-          learn(project, lastSay.heard, lastSay.proposed, commands); // Claude corrected an unsure reading: remember it
-          record(project, 'taught');
-          lastSay = undefined;
-        }
-        return result;
+        // Claude corrected an unsure reading: remember it, but only when the corrected commands worked.
+        if (lastSay !== undefined && corrected(project, lastSay.heard, lastSay.proposed, commands, result.status)) s.lessons.splice(0, s.lessons.length, ...loadLessons(project));
+        lastSay = undefined;
+        return result.text;
       }
       const said = str(args.say);
       if (said === undefined) throw new Error('Give either "say" or "commands".');
@@ -80,7 +79,7 @@ export function serve(project: Project, io: { input?: Readable; output?: Writabl
       }
       lastSay = undefined;
       record(project, 'accepted');
-      return `${notes} ${await run(s, understood.commands)}`.trim();
+      return `${notes} ${(await run(s, understood.commands)).text}`.trim();
     },
     async look() {
       const s = need();
@@ -92,12 +91,16 @@ export function serve(project: Project, io: { input?: Readable; output?: Writabl
       const name = str(args.name);
       if (name === undefined) throw new Error('Give the flow a name.');
       const s = need();
-      const { value, said } = await s.capture(() => s.execute([`save ${name}`]));
+      const { value, said } = await s.turn(() => s.capture(() => s.execute([`save ${name}`])));
       return `${said.join(' ')}${value === 'failed' ? ' It was not saved.' : ''}`;
     },
     async heal(args) {
-      const results = await healFlows(project, { names: list(args.names) });
-      if (results.length === 0) return 'There are no saved flows yet.';
+      const saved = loadRecorded(project).map((each) => each.name);
+      if (saved.length === 0) return 'There are no saved flows yet.';
+      // Healing replays the flows for real: every click, form and login happens again. So it asks which, unless told "all".
+      const names = list(args.names);
+      if (names.length === 0 && args.all !== true) return `Healing replays flows against the live app for real, including logins and anything that saves or deletes. Which of these: ${saved.join(', ')}? Or say all.`;
+      const results = await healFlows(project, { names });
       return results.map((each) => `${each.name}: ${{ fine: 'still works', healed: 'repaired', broken: 'is broken and needs a person', skipped: 'skipped' }[each.status]}${each.why === undefined ? '' : ` (${each.why.slice(0, 160)})`}${each.changes.length === 0 ? '' : `. ${each.changes.join('; ')}`}.`).join('\n');
     },
     async gaps() {
@@ -135,7 +138,13 @@ export function serve(project: Project, io: { input?: Readable; output?: Writabl
   let queue: Promise<unknown> = Promise.resolve();
   lines.on('line', (line) => {
     if (line.trim() === '') return;
-    queue = queue.then(() => handle(JSON.parse(line)).catch(() => undefined));
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return void send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); // and keep serving
+    }
+    queue = queue.then(() => handle(message).catch(() => undefined));
   });
   return new Promise((done) => lines.on('close', () => void queue.then(async () => (await session?.end(), done()))));
 }

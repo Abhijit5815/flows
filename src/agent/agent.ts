@@ -97,6 +97,10 @@ const CLICKABLE: How[] = ['button', 'link', ...ROLES, 'text'];
 
 // The first way of finding it that matches exactly one element (Playwright's strict mode would refuse more).
 // The row, card or section that mentions `within` (the innermost one), to look for a control inside it.
+// Words that mean a click changes or removes data: said loosely, such a button is not guessed at.
+const DESTRUCTIVE = /\b(delete|remove|cancel|reset|erase|destroy|pay|purchase|buy|deactivate|unsubscribe|log ?out)\b/i;
+// A field or value that holds a secret.
+export const SECRET = /pass(word|code)?|secret|token|\bpin\b|otp|\bcvv\b/i;
 const SCOPE = 'li, tr, article, section, form, td, p, div';
 const scopeOf = (page: Page, within: string | undefined): Page | Locator => (within === undefined ? page : page.locator(SCOPE).filter({ hasText: within }).last());
 
@@ -117,6 +121,7 @@ async function find(page: Page | Locator, tries: How[], text: string, mayBeFirst
     const loose = page.getByRole(how, { name: text });
     if ((await loose.count()) !== 1) continue;
     const full = ((await loose.evaluate((element) => element.getAttribute('aria-label') || (element as HTMLInputElement).value || element.textContent || '')) as string).trim().replace(/\s+/g, ' ');
+    if (DESTRUCTIVE.test(full)) throw new FlowsError(`"${text}" is close to "${full}", which changes data: say its full name to be sure`);
     if (full !== '' && (await NAMED[how](page, full).count()) === 1) return { how, locator: NAMED[how](page, full), text: full };
   }
   // Header and footer often both carry "Explore Ideas": a person means the first one, so say so and take it.
@@ -151,9 +156,12 @@ export async function perform(page: Page, step: Step, origin: string): Promise<S
       const named = /^\$(FLOWS_[A-Z0-9_]+)$/.exec(step.value)?.[1];
       const value = named === undefined ? step.value : process.env[named];
       if (value === undefined) throw new FlowsError(`${named} is not set in the environment Flows runs in`);
+      const password = (await locator.getAttribute('type')) === 'password';
+      // A secret goes only into a field that holds one: a page cannot talk Flows into typing it somewhere visible.
+      if (named !== undefined && !password && !SECRET.test(step.text)) throw new FlowsError(`${named} is a secret, and "${step.text}" is not a password field`);
       await locator.fill(value);
       // A password is never written to the test; it comes from the environment when the test runs.
-      return [{ ...step, value, how, secret: named !== undefined || (await locator.getAttribute('type')) === 'password' }];
+      return [{ ...step, value, how, secret: named !== undefined || password }];
     }
     case 'click': {
       const { how, locator, first, text: full } = await find(scopeOf(page, step.within), CLICKABLE, step.text, true);
@@ -162,11 +170,15 @@ export async function perform(page: Page, step: Step, origin: string): Promise<S
       let sent = false;
       const note = (request: { resourceType(): string; method(): string }) => void (sent ||= ['fetch', 'xhr'].includes(request.resourceType()) && request.method() !== 'GET');
       page.on('request', note);
-      await locator.click();
-      await settle(page);
-      page.off('request', note);
-      // A link to another page of a single-page app changes the address a moment after the click, too.
-      if (sent || how === 'link') await page.waitForURL((url) => url.pathname !== before, { timeout: sent ? 3_000 : 1_500 }).catch(() => undefined);
+      try {
+        await locator.click();
+        await settle(page);
+      } finally {
+        page.off('request', note);
+      }
+      // A link to another page of a single-page app changes the address a moment after the click, too. A short wait:
+      // a click that goes nowhere (add to cart) pays it every time.
+      if (sent || how === 'link') await page.waitForURL((url) => url.pathname !== before, { timeout: sent ? 1_500 : 600 }).catch(() => undefined);
       const after = new URL(page.url()).pathname;
       return [{ ...step, ...(full === undefined ? {} : { text: full }), how, ...(first ? { first: true } : {}) }, ...(after === before ? [] : [{ do: 'expectUrl' as const, path: after }])];
     }

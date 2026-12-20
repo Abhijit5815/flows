@@ -1,6 +1,7 @@
 import type { Page } from 'playwright-core';
 import type { Project } from '../config/project.ts';
 import { launchBrowser, newContext } from '../live/browser.ts';
+import { gitState } from '../ingest/gitstate.ts';
 import { ENV, perform, shown, type Step } from './agent.ts';
 import { loadSite, saveSite } from './knowledge.ts';
 import { snapshotOf } from './session.ts';
@@ -85,6 +86,9 @@ export async function healFlows(project: Project, opts: { names?: readonly strin
   }
   const site = loadSite(project, all[0]?.origin ?? '');
   site.healed += out.filter((each) => each.status === 'healed').length;
+  // Checked against the code as it is now, so the next session does not say the code moved again.
+  const now = gitState(project.root);
+  if (now !== undefined) site.head = now.commit;
   if (site.origin !== '') saveSite(project, site);
   return out;
 }

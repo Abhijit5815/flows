@@ -57,9 +57,14 @@ test('Claude can list the tools and drive a session in plain sentences', { skip:
     assert.match(failed, /I can't find exactly one "Nothing here" on this page\. Stopped there\./);
 
     assert.match((await c.tool('look')).content[0]?.text ?? '', /Text on the page: .*Desk lamp/);
+    // Asking to heal does not replay anything until the person says which flows (or all).
+    assert.match((await c.tool('heal')).content[0]?.text ?? '', /There are no saved flows yet/);
     assert.match((await c.tool('save', { name: 'add a lamp' })).content[0]?.text ?? '', /Saved as a test/);
     assert.match((await c.tool('end')).content[0]?.text ?? '', /Closed the browser\. 3 steps/);
     assert.equal((await c.call('nonsense')).error.code, -32601);
+    // One garbled line gets an error, and the server keeps answering.
+    c.input.write('{not json\n');
+    assert.equal((await c.call('ping')).result !== undefined, true);
   } finally {
     c.input.end();
     await done;

@@ -1,0 +1,42 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { launchBrowser } from '../live/browser.ts';
+import { browserSkip } from '../shared/testing/browser.ts';
+import { PILL } from './pill.ts';
+
+test('the pill can be dragged, stays inside the window, and keeps its place when the page changes', { skip: browserSkip !== false && browserSkip, timeout: 60_000 }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<p>hi</p>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const context = await browser.newContext({ viewport: { width: 900, height: 600 } });
+    await context.addInitScript(PILL);
+    const page = await context.newPage();
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    // The pill's shadow root is closed, so read where its host element sits.
+    const where = () => page.evaluate(() => { const host = [...document.documentElement.children].find((e) => (e as HTMLElement).style.zIndex === '2147483647') as HTMLElement; return { x: host.offsetLeft, y: host.offsetTop }; });
+    await page.goto(url);
+    await page.waitForFunction(() => [...document.documentElement.children].some((e) => (e as HTMLElement).style.zIndex === '2147483647'));
+    const start = await where();
+    const grab = { x: start.x + 60, y: start.y + 10 }; // the bar is the top strip of the panel
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    await page.mouse.move(grab.x - 300, grab.y - 200, { steps: 5 });
+    await page.mouse.up();
+    const moved = await where();
+    assert.ok(moved.x < start.x - 250 && moved.y < start.y - 150, `moved from ${start.x},${start.y} to ${moved.x},${moved.y}`);
+    await page.mouse.move(moved.x + 60, moved.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(-500, -500, { steps: 3 });
+    await page.mouse.up();
+    assert.deepEqual(await where(), { x: 0, y: 0 });
+    await page.goto(url);
+    await page.waitForFunction(() => [...document.documentElement.children].some((e) => (e as HTMLElement).style.zIndex === '2147483647'));
+    assert.deepEqual(await where(), { x: 0, y: 0 });
+  } finally {
+    await browser.close();
+    server.close();
+    server.closeAllConnections();
+  }
+});

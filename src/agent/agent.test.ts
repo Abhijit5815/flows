@@ -143,3 +143,24 @@ test('a control said loosely is found under its full name, and recorded under it
     server.close();
   }
 });
+
+test('a secret goes only into a password field, and a loose name never clicks a button that changes data', { skip: browserSkip !== false && browserSkip }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<label>Search <input name="q"></label><label>Password <input type="password"></label><button>Delete account</button><button>Account menu VC</button>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    process.env.FLOWS_TEST_SECRET = 'hunter2';
+    await assert.rejects(perform(page, { do: 'fill', how: 'label', text: 'Search', value: '$FLOWS_TEST_SECRET', secret: false }, origin), /not a password field/);
+    assert.equal(await page.getByLabel('Search').inputValue(), '');
+    await perform(page, { do: 'fill', how: 'label', text: 'Password', value: '$FLOWS_TEST_SECRET', secret: false }, origin);
+    await assert.rejects(perform(page, { do: 'click', how: 'button', text: 'Delete' }, origin), /changes data: say its full name/);
+    await perform(page, { do: 'click', how: 'button', text: 'Account menu' }, origin); // a harmless loose name still works
+  } finally {
+    delete process.env.FLOWS_TEST_SECRET;
+    await browser.close();
+    server.close();
+  }
+});

@@ -7,7 +7,7 @@ import { launchBrowser, newContext } from '../live/browser.ts';
 import { sessionFile } from '../live/login.ts';
 import { describe, explain, parseCommand, perform, plain, settle, type Call, type Step } from './agent.ts';
 import { gitState, filesChanged } from '../ingest/gitstate.ts';
-import { accuracy, learn, loadLessons, record } from './learning.ts';
+import { accuracy, corrected, loadLessons, record } from './learning.ts';
 import { learnPage, loadSite, saveSite, type Site } from './knowledge.ts';
 import { speak } from './speak.ts';
 import { loadRecorded, saveFlow } from './suite.ts';
@@ -45,6 +45,8 @@ export type Session = {
   site: Site;
   snap: () => Promise<Snapshot>;
   execute: (commands: readonly string[]) => Promise<'ok' | 'failed' | 'quit'>;
+  // One thing at a time: the pill and Claude both drive this one browser, so they take turns.
+  turn: <T>(work: () => Promise<T>) => Promise<T>;
   log: (line: string) => void;
   // Runs `work` and returns what the session said while it ran, as plain sentences.
   capture: <T>(work: () => Promise<T>) => Promise<{ value: T; said: string[] }>;
@@ -111,11 +113,7 @@ export async function openSession(project: Project, start: string, opts: { as?: 
         trail.push('skipped');
       } else if (bad !== undefined) trail.push(`I can't run "${bad}"; write it as a command, like: click Sign in`);
       else {
-        const next = await execute(final);
-        const same = final.join('; ') === proposed.join('; ');
-        record(project, same ? 'accepted' : proposed.length === 0 ? 'taught' : 'edited');
-        if (!same && next !== 'failed') {
-          learn(project, heard, proposed, final);
+        if (corrected(project, heard, proposed, final, await execute(final))) {
           lessons.splice(0, lessons.length, ...loadLessons(project));
           trail.push('got it, I will remember that');
         }
@@ -198,6 +196,7 @@ export async function openSession(project: Project, start: string, opts: { as?: 
     site,
     snap,
     execute,
+    turn,
     log,
     capture: async (work) => {
       trail = [];
@@ -253,10 +252,7 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
       } else {
         pending = undefined;
         next = await execute(final);
-        const same = final.join('; ') === proposed.join('; ');
-        record(project, same ? 'accepted' : proposed.length === 0 ? 'taught' : 'edited');
-        if (!same && next !== 'failed') {
-          learn(project, heard, proposed, final);
+        if (corrected(project, heard, proposed, final, next)) {
           lessons.splice(0, lessons.length, ...loadLessons(project));
           log('  got it, I will remember that');
         }

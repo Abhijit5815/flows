@@ -5,11 +5,12 @@ import type { Page } from 'playwright-core';
 import type { Project } from '../config/project.ts';
 import { launchBrowser, newContext } from '../live/browser.ts';
 import { sessionFile } from '../live/login.ts';
-import { describe, explain, parseCommand, perform, plain, settle, type Call, type Step } from './agent.ts';
+import { describe, ENV, explain, parseCommand, perform, plain, settle, type Call, type Step } from './agent.ts';
 import { gitState, filesChanged } from '../ingest/gitstate.ts';
 import { accuracy, corrected, loadLessons, record } from './learning.ts';
 import { learnPage, loadSite, saveSite, type Site } from './knowledge.ts';
 import { speak } from './speak.ts';
+import { keep, loadEnv } from './testdata.ts';
 import { loadRecorded, saveFlow } from './suite.ts';
 import { PILL } from './pill.ts';
 import { interpret, type Lesson, type Snapshot } from './understand.ts';
@@ -61,6 +62,7 @@ export async function openSession(project: Project, start: string, opts: { as?: 
     trail?.push(line.trim());
     if (opts.speak === true && line.trim() !== '') speak(line);
   };
+  loadEnv(project.root);
   const origin = new URL(start).origin;
   const saved = opts.as === undefined ? undefined : sessionFile(project, opts.as);
   const { browser, name } = await launchBrowser(project.config.browser, opts.headless === true);
@@ -125,12 +127,25 @@ export async function openSession(project: Project, start: string, opts: { as?: 
   );
   await context.addInitScript(PILL);
 
+  // A value Flows needs and does not have: the person types it into a masked box in the browser. It goes to the page and
+  // to flows.env and nowhere else: not to the log, and not to Claude.
+  const ask = async (key: string, label: string): Promise<string | undefined> => {
+    log(`  I need a value for ${label}: type it in the Flows box in the browser (it stays on this computer).`);
+    const value = await page.evaluate((text) => (window as unknown as { __flowsAsk?: (label: string) => Promise<string | null> }).__flowsAsk?.(text), label).catch(() => undefined);
+    return value === null || value === undefined || value === '' ? undefined : value;
+  };
+
   const open = async (step: Step): Promise<boolean> => {
     try {
       calls.length = 0;
-      const performed = await perform(page, step, origin);
+      const performed = await perform(page, step, origin, ask);
       const done = performed.map((each) => (each.do === 'click' && calls.length > 0 ? { ...each, calls: [...calls] } : each));
       steps.push(...done);
+      // What the person typed that belongs in flows.env (a password, who they log in as) goes there, not into the test.
+      for (const each of done) if (each.do === 'fill' && each.secret && each.gen === undefined && each.value !== '') {
+        const told = keep(project.root, ENV(each.text), each.value);
+        if (told !== undefined) log(`  ${told}`);
+      }
       // A click that moved the page teaches where that link goes, for the next session too.
       done.forEach((each, index) => {
         const next = done[index + 1];

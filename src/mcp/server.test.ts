@@ -59,8 +59,11 @@ test('Claude can list the tools and drive a session in plain sentences', { skip:
     assert.match((await c.tool('look')).content[0]?.text ?? '', /Text on the page: .*Desk lamp/);
     // Asking to heal does not replay anything until the person says which flows (or all).
     assert.match((await c.tool('heal')).content[0]?.text ?? '', /There are no saved flows yet/);
+    // Data the person never has to say: made up, or asked for later in a masked box.
+    const made = (await c.tool('do', { commands: ['open /login', 'fill Email with {email}'] })).content[0]?.text ?? '';
+    assert.match(made, /Typed made-up an email into Email/);
     assert.match((await c.tool('save', { name: 'add a lamp' })).content[0]?.text ?? '', /Saved as a test/);
-    assert.match((await c.tool('end')).content[0]?.text ?? '', /Closed the browser\. 3 steps/);
+    assert.match((await c.tool('end')).content[0]?.text ?? '', /Closed the browser\. 5 steps/);
     assert.equal((await c.call('nonsense')).error.code, -32601);
     // One garbled line gets an error, and the server keeps answering.
     c.input.write('{not json\n');

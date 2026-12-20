@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -29,6 +29,7 @@ const USAGE = `usage: flows <command> [--project <dir>]
   show flows [--json]                      the flows found, each step with the code behind it
   agent <url> [--as <name>] [--auto] [--speak]  open the app and tell it what to do, in your own words (typed or
                                            spoken); "save <name>" adds it to the regression suite as a Playwright test
+  setup                                    connect this folder's Claude (terminal or desktop) to Flows: one command, once
   mcp                                      let Claude (terminal or desktop) drive the agent as tools; you talk to Claude
   heal [name] [--show]                     replay your saved flows against the app; fix the ones whose buttons or fields were
                                            renamed, rewrite their tests, and say which need a person
@@ -291,6 +292,18 @@ async function run(): Promise<void> {
     case 'agent':
       if (!sub) throw new FlowsError('usage: flows agent <url> [--as <name>] [--auto]');
       return await runAgent(setUp(), sub, { as: loginName(), auto: values.auto, speak: values.speak });
+    case 'setup': {
+      // The one command to get going: Claude in this folder can now drive Flows. (Same as: claude mcp add flows -- node <this> mcp)
+      const add = ['mcp', 'add', 'flows', '--', process.execPath, import.meta.filename, 'mcp', '--project', root];
+      const done = spawnSync('claude', add, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' });
+      if (done.status !== 0) {
+        console.log(`Could not run "claude" here. Run this yourself, in ${root}:\n  claude ${add.map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' ')}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`Done. Open Claude in ${root} and say: "start Flows on http://localhost:3000 and log in".\nValues you type go to flows.env here (never committed). Passwords are asked for in the browser box, not in the chat.`);
+      return;
+    }
     case 'mcp':
       return await serve(setUp(true));
     case 'heal': {

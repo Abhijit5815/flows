@@ -1,4 +1,5 @@
 import { parseCommand } from './agent.ts';
+import { spokenGen } from './testdata.ts';
 
 // Turns what a person said (a voice transcript, so fillers, run-ons, "dot com", mis-hearings) into the agent's exact
 // commands. It never acts: it proposes, and the session decides whether to show the person first. Where it is unsure
@@ -49,7 +50,7 @@ const looksLikeUrl = (text: string) => /^(https?:\/\/\S+|\/\S*|localhost\S*|\d+\
 const withScheme = (url: string) => (/^https?:\/\//i.test(url) || url.startsWith('/') ? url : `${/^(localhost|\d)/i.test(url) ? 'http' : 'https'}://${url}`);
 
 // "abhijit at gmail dot com" -> "abhijit@gmail.com", only when it reads like an address.
-export const spokenValue = (text: string): string => (/\bat\b.*\bdot\b/i.test(text) && !/[@]/.test(text) ? text.replace(/\s+at\s+/i, '@').replace(/\s+dot\s+/gi, '.').replace(/\s+/g, '') : text);
+export const spokenValue = (text: string): string => (spokenGen(text) !== undefined ? `{${spokenGen(text)}}` : /\bat\b.*\bdot\b/i.test(text) && !/[@]/.test(text) ? text.replace(/\s+at\s+/i, '@').replace(/\s+dot\s+/gi, '.').replace(/\s+/g, '') : text);
 
 // --- grounding: say what the page calls it ---------------------------------------------------------------------
 

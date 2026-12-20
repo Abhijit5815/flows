@@ -6,6 +6,7 @@ import { ENV, perform, shown, type Step } from './agent.ts';
 import { loadSite, saveSite } from './knowledge.ts';
 import { snapshotOf } from './session.ts';
 import { loadRecorded, saveFlow, type Recorded, type Runner } from './suite.ts';
+import { loadEnv } from './testdata.ts';
 import { ground } from './understand.ts';
 
 const words = (text: string) => new Set(text.toLowerCase().match(/[a-z0-9]+/g) ?? []);
@@ -57,6 +58,7 @@ async function replay(page: Page, saved: Recorded): Promise<{ steps: Step[]; cha
 
 export async function healFlows(project: Project, opts: { names?: readonly string[]; show?: boolean; run?: Runner; log?: (line: string) => void } = {}): Promise<Healed[]> {
   const log = opts.log ?? (() => undefined);
+  loadEnv(project.root);
   const all = loadRecorded(project).filter((saved) => opts.names === undefined || opts.names.length === 0 || opts.names.includes(saved.name));
   const out: Healed[] = [];
   if (all.length === 0) return out;

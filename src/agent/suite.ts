@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Project } from '../config/project.ts';
 import { FlowsError } from '../shared/errors.ts';
 import { ENV, HOWS, lineOf, q, slug, type Step } from './agent.ts';
+import { genConst, KINDS } from './testdata.ts';
 import { importPath, profileOf, type Dialect, type Unit } from './dialect.ts';
 
 // The regression suite Flows keeps for a project: one <name>.flow.json per recorded flow in flows-regression/ (the
@@ -18,7 +19,7 @@ const StepSchema = z.discriminatedUnion('do', [
   z.object({ do: z.literal('open'), path: z.string() }),
   z.object({ do: z.literal('wait'), ms: z.number() }),
   z.object({ do: z.literal('waitText'), text: z.string() }),
-  z.object({ do: z.literal('fill'), how: z.enum(HOWS), text: z.string(), value: z.string(), secret: z.boolean() }),
+  z.object({ do: z.literal('fill'), how: z.enum(HOWS), text: z.string(), value: z.string(), secret: z.boolean(), gen: z.object({ kind: z.enum(KINDS), limit: z.number().optional(), min: z.number().optional(), max: z.number().optional() }).optional() }),
   z.object({ do: z.literal('click'), how: z.enum(HOWS), text: z.string(), within: z.string().optional(), first: z.boolean().optional(), calls: z.array(CallSchema).optional() }),
   z.object({ do: z.literal('expectText'), text: z.string() }),
   z.object({ do: z.literal('expectUrl'), path: z.string() }),
@@ -52,9 +53,9 @@ function call(unit: Unit, window: readonly Step[]): { args: string[]; secrets: s
     }
     if (op.unknown || step === undefined || norm(op.text) !== norm(step.do === 'fill' || step.do === 'click' ? step.text : '')) return undefined;
     if (op.act === 'fill') {
-      if (step.do !== 'fill' || !op.field || (op.literal !== undefined && op.literal !== step.value)) return undefined;
+      if (step.do !== 'fill' || !op.field || (op.literal !== undefined && (step.gen !== undefined || op.literal !== step.value))) return undefined;
       if (op.param !== undefined) {
-        args[op.param] = step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value);
+        args[op.param] = step.gen ? `generated.${step.gen.kind}` : step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value);
         if (step.secret) secrets.push(ENV(step.text));
       }
     } else if (step.do !== 'click' || op.field || step.within !== undefined || step.first === true) return undefined;
@@ -104,12 +105,13 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
   const test = [
     `${dialect.describe ? '  ' : ''}test(${q(name)}, async ({ page }) => {`,
     ...[...instances].map(([variable, cls]) => `${indent}const ${variable} = new ${cls}(page);`),
+    ...[genConst(steps.flatMap((step) => (step.do === 'fill' && step.gen !== undefined ? [step.gen] : [])))].flatMap((line) => (line === undefined ? [] : [`${indent}${line}`])),
     ...body.map((line) => `${indent}${line}`),
     `${dialect.describe ? '  ' : ''}});`,
   ];
   const code = [
     `${MARK} Run it: npx playwright test`,
-    ...(secrets.size === 0 ? [] : [`// Set before running: ${[...secrets].join(', ')} (passwords are never written to this file)`]),
+    ...(secrets.size === 0 ? [] : [`// Needs: ${[...secrets].join(', ')}. Flows keeps them in flows.env, never in this file; load it with: node --env-file=flows.env node_modules/.bin/playwright test`]),
     `import { ${dialect.names.join(', ')} } from '${testModule}';`,
     ...(needExpect ? [`import { expect } from '@playwright/test';`] : []),
     ...[...imports].map(([from, names]) => `import { ${[...names].join(', ')} } from '${from}';`),

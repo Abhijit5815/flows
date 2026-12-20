@@ -45,6 +45,13 @@ export const PILL = String.raw`(() => {
       heard = said; box.value = result.commands.join('; ');
       say(result.commands.length ? 'I understood' + (result.confident ? '' : ' (not sure)') + ': fix it if wrong, Enter to run' : "I didn't understand. Write it as commands (click Sign in; fill Email with a@b.c)");
     };
+    // A value Flows needs and does not have: a masked box, answered here, never typed to the assistant.
+    window.__flowsAsk = (label) => new Promise((done) => {
+      box.type = 'password'; box.placeholder = label; box.value = ''; box.focus(); hint.textContent = 'Type the value for ' + label + ' here. Enter to use it, Esc to cancel.';
+      const finish = (value) => { box.removeEventListener('keydown', onKey, true); box.type = 'text'; box.placeholder = 'say or type what to do'; box.value = ''; hint.textContent = 'Alt+T type · Enter runs what is in the box · Esc skips'; done(value); };
+      const onKey = (e) => { if (e.key === 'Enter') { e.stopPropagation(); e.preventDefault(); finish(box.value); } else if (e.key === 'Escape') { e.stopPropagation(); finish(null); } };
+      box.addEventListener('keydown', onKey, true);
+    });
     const submit = async () => {
       const text = box.value.trim();
       go.disabled = true;

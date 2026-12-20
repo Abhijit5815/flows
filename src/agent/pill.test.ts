@@ -40,3 +40,27 @@ test('the pill can be dragged, stays inside the window, and keeps its place when
     server.closeAllConnections();
   }
 });
+
+test('the pill asks for a value in a masked box and hands it only to the caller', { skip: browserSkip !== false && browserSkip, timeout: 60_000 }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<p>hi</p>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const context = await browser.newContext();
+    await context.addInitScript(PILL);
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`);
+    await page.waitForFunction(() => typeof (window as unknown as { __flowsAsk?: unknown }).__flowsAsk === 'function');
+    const asked = page.evaluate(() => (window as unknown as { __flowsAsk: (label: string) => Promise<string | null> }).__flowsAsk('Password'));
+    await page.keyboard.type('s3cret');
+    await page.keyboard.press('Enter');
+    assert.equal(await asked, 's3cret');
+    const cancelled = page.evaluate(() => (window as unknown as { __flowsAsk: (label: string) => Promise<string | null> }).__flowsAsk('Password'));
+    await page.keyboard.press('Escape');
+    assert.equal(await cancelled, null);
+  } finally {
+    await browser.close();
+    server.close();
+    server.closeAllConnections();
+  }
+});

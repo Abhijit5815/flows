@@ -33,6 +33,7 @@ test('a password never reaches the test file', () => {
 
 const page = (body: string) => `<!doctype html><title>t</title>${body}`;
 test('a session drives a real page and saves what worked as a test', { skip: browserSkip }, async () => {
+  for (const key of ['FLOWS_EMAIL', 'FLOWS_PASSWORD']) delete process.env[key]; // one test's typed values are not the next one's
   const server = createServer((req, res) => {
     res.setHeader('content-type', 'text/html');
     res.end(req.url?.startsWith('/home') ? page('<h1>Welcome back</h1>') : page('<form action="/home"><label>Email <input name="email"></label><label>Password <input type="password" name="pw"></label><button>Sign in</button></form>'));
@@ -57,6 +58,7 @@ test('a session drives a real page and saves what worked as a test', { skip: bro
 });
 
 test('a session understands a person talking, and saves the same test', { skip: browserSkip }, async () => {
+  for (const key of ['FLOWS_EMAIL', 'FLOWS_PASSWORD']) delete process.env[key]; // one test's typed values are not the next one's
   const server = createServer((req, res) => {
     res.setHeader('content-type', 'text/html');
     res.end(req.url?.startsWith('/home') ? page('<h1>Welcome back</h1>') : page('<form action="/home"><label>Email <input name="email"></label><label>Password <input type="password" name="pw"></label><button>Sign in</button></form>'));
@@ -80,8 +82,14 @@ test('a session understands a person talking, and saves the same test', { skip: 
     );
     await run;
     const spec = readFileSync(`${regressionDir(project)}/spoken-login.spec.ts`, 'utf8');
-    assert.ok(!spec.includes('hunter2'), out.join('\n'));
-    for (const line of ['getByLabel("Email", { exact: true }).fill("me@x.test")', 'name: "Sign in"', 'waitForTimeout(2000)', 'toHaveURL', 'elcome back']) assert.ok(spec.includes(line), `${line}\n${out.join('\n')}\n${spec}`);
+    assert.ok(!spec.includes('hunter2') && !spec.includes('me@x.test'), out.join('\n'));
+    // What was typed lives in flows.env (kept out of git), and the test reads it by key.
+    const env = readFileSync(`${project.root}/flows.env`, 'utf8');
+    assert.match(env, /FLOWS_EMAIL=me@x\.test/);
+    assert.match(env, /FLOWS_PASSWORD=hunter2/);
+    assert.match(readFileSync(`${project.root}/.gitignore`, 'utf8'), /^flows\.env$/m);
+    assert.equal(readFileSync(`${project.root}/flows.env.example`, 'utf8'), 'FLOWS_EMAIL=\nFLOWS_PASSWORD=\n');
+    for (const line of ['getByLabel("Email", { exact: true }).fill(process.env.FLOWS_EMAIL ?? \'\')', 'name: "Sign in"', 'waitForTimeout(2000)', 'toHaveURL', 'elcome back']) assert.ok(spec.includes(line), `${line}\n${out.join('\n')}\n${spec}`);
   } finally {
     server.close();
     rmSync(project.root, { recursive: true, force: true });
@@ -100,7 +108,7 @@ test('a value written as $FLOWS_NAME is read from the environment and never kept
     const [step] = await perform(page, { do: 'fill', how: 'label', text: 'Password', value: '$FLOWS_TEST_SECRET', secret: false }, origin);
     assert.equal(await page.getByLabel('Password').inputValue(), 'hunter2');
     assert.equal(step?.do === 'fill' && step.secret, true);
-    await assert.rejects(perform(page, { do: 'fill', how: 'label', text: 'Password', value: '$FLOWS_NOT_SET', secret: false }, origin), /FLOWS_NOT_SET is not set/);
+    await assert.rejects(perform(page, { do: 'fill', how: 'label', text: 'Password', value: '$FLOWS_NOT_SET', secret: false }, origin), /FLOWS_NOT_SET is not known/);
   } finally {
     delete process.env.FLOWS_TEST_SECRET;
     await browser.close();
@@ -160,6 +168,33 @@ test('a secret goes only into a password field, and a loose name never clicks a 
     await perform(page, { do: 'click', how: 'button', text: 'Account menu' }, origin); // a harmless loose name still works
   } finally {
     delete process.env.FLOWS_TEST_SECRET;
+    await browser.close();
+    server.close();
+  }
+});
+
+test('{email} fills a made-up value within the field limits, "?" asks, and the saved test makes fresh data', { skip: browserSkip !== false && browserSkip }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<label>Email <input type="email"></label><label>Title <input maxlength="10"></label><label>Password <input type="password"></label>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    const [email] = await perform(page, parseCommand('fill Email with {email}')?.kind === 'step' ? (parseCommand('fill Email with {email}') as { step: Step }).step : (undefined as never), origin);
+    assert.match(email?.do === 'fill' ? email.value : '', /^flows-.+@example\.test$/);
+    assert.equal(lineOf(email as Step), 'await page.getByLabel("Email", { exact: true }).fill(generated.email);');
+    const [title] = await perform(page, { do: 'fill', how: 'label', text: 'Title', value: '', secret: false, gen: { kind: 'text' } }, origin);
+    assert.equal((await page.getByLabel('Title').inputValue()).length <= 10, true);
+    assert.equal(title?.do === 'fill' && title.gen?.limit, 10);
+    assert.equal(parseCommand('fill Email with {bogus}'), undefined);
+    // "?" with nothing known asks, and the answer is used.
+    delete process.env.FLOWS_PASSWORD;
+    const [pw] = await perform(page, { do: 'fill', how: 'label', text: 'Password', value: '?', secret: false }, origin, async (key, label) => (key === 'FLOWS_PASSWORD' && label === 'Password' ? 's3cret' : undefined));
+    assert.equal(await page.getByLabel('Password').inputValue(), 's3cret');
+    assert.equal(pw?.do === 'fill' && pw.secret, true);
+    await assert.rejects(perform(page, { do: 'fill', how: 'label', text: 'Password', value: '?', secret: false }, origin), /not known/);
+  } finally {
     await browser.close();
     server.close();
   }

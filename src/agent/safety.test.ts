@@ -51,3 +51,37 @@ test('a login name cannot point outside the sessions folder', () => {
   assert.match(sessionFile(p, 'ananya_1'), /sessions/);
   rmSync(p.root, { recursive: true, force: true });
 });
+
+test('made-up data fits the field, is fresh in the test, and one kind is one value within a flow', async () => {
+  const { genCode, genConst, genValue, spokenGen } = await import('./testdata.ts');
+  assert.match(genValue({ kind: 'email' }), /^flows-[a-z0-9]+@example\.test$/);
+  assert.match(genValue({ kind: 'phone' }), /^9\d{9}$/);
+  assert.ok(genValue({ kind: 'text', limit: 8 }).length <= 8);
+  const n = Number(genValue({ kind: 'number', min: 5, max: 7 }));
+  assert.ok(n >= 5 && n <= 7);
+  assert.match(genValue({ kind: 'date' }), /^\d{4}-\d\d-\d\d$/);
+  assert.notEqual(genValue({ kind: 'name' }), genValue({ kind: 'name' }));
+  assert.equal(genConst([{ kind: 'email' }, { kind: 'email' }, { kind: 'name' }])?.match(/email:/g)?.length, 1);
+  assert.match(genCode({ kind: 'email' }), /example\.test/);
+  assert.equal(spokenGen('a random email address'), 'email');
+  assert.equal(spokenGen('some dummy name'), 'name');
+  assert.equal(spokenGen('hunter2'), undefined);
+});
+
+test('flows.env keeps a value once, never from the environment, and a quote it cannot store is refused', async () => {
+  const { keep, loadEnv } = await import('./testdata.ts');
+  const p = project();
+  delete process.env.FLOWS_T_ONE;
+  assert.match(keep(p.root, 'FLOWS_T_ONE', 'a b') ?? '', /Saved FLOWS_T_ONE in flows\.env/);
+  assert.match(readFileSync(join(p.root, 'flows.env'), 'utf8'), /FLOWS_T_ONE="a b"/);
+  assert.equal(keep(p.root, 'FLOWS_T_ONE', 'other'), undefined); // already known
+  delete process.env.FLOWS_T_ONE;
+  loadEnv(p.root);
+  assert.equal(process.env.FLOWS_T_ONE, 'a b');
+  process.env.FLOWS_T_TWO = 'from the shell';
+  assert.equal(keep(p.root, 'FLOWS_T_TWO', 'from the shell'), undefined);
+  assert.ok(!readFileSync(join(p.root, 'flows.env'), 'utf8').includes('FLOWS_T_TWO'));
+  assert.match(keep(p.root, 'FLOWS_T_THREE', 'has "quote"') ?? '', /cannot store safely/);
+  delete process.env.FLOWS_T_ONE; delete process.env.FLOWS_T_TWO; delete process.env.FLOWS_T_THREE;
+  rmSync(p.root, { recursive: true, force: true });
+});

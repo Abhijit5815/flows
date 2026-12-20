@@ -89,8 +89,7 @@ Flows has no microphone and no model of its own: speech-to-text is Claude's job.
 
 ```bash
 cd my-app
-claude mcp add flows -- node <flows checkout>/src/cli/main.ts mcp   # once; add the skill in skill/flows too
-export FLOWS_PASSWORD=...                                           # secrets live in the environment, never in a test
+flows setup        # once: connects Claude in this folder to Flows (it runs `claude mcp add flows ...` for you)
 ```
 
 Then say "open the app, log in as Ananya, open Explore Ideas, and save that as a flow". Claude calls these tools:
@@ -107,8 +106,27 @@ Then say "open the app, log in as Ananya, open Explore Ideas, and save that as a
 Flows never overwrites a test it did not write, only types `$FLOWS_*` secrets into password fields, and will not
 guess at a button whose full name says delete, remove, pay and the like.
 
-Commands write a password as `fill Password with $FLOWS_PASSWORD`: Flows reads it from the environment, so nobody
-has to say it. `flows agent <url> --speak` reads replies aloud with the OS voice instead.
+`flows agent <url> --speak` reads replies aloud with the OS voice instead.
+
+## Test data
+
+A test never holds the values you typed. Two kinds:
+
+- **Yours: passwords, and who you log in as.** They live in `flows.env` in the project, plain `KEY=value` lines that are
+  added to `.gitignore` the first time. The saved flow and the test hold only the key (`process.env.FLOWS_EMAIL`).
+  Flows lists the keys in `flows.env.example` (no values) so someone cloning the repo knows what to fill in. Write
+  `fill Password with ?` and, if the value is not known yet, the Flows box in the browser asks for it, masked: it goes to
+  the page and `flows.env` and never to the chat or Claude. A value you type outright (`fill Email with me@x.test`) is
+  moved into `flows.env` too. Another file for another environment: `FLOWS_ENV_FILE=flows.staging.env`.
+  Playwright does not read `.env` files by itself, so run the test with `node --env-file=flows.env node_modules/.bin/playwright test`
+  (or load the file in your config); the test's first line says so.
+- **Made up by Flows: a new email, a name, a number.** `fill Email with {email}` (also `{name}`, `{phone}`, `{text}`,
+  `{number}`, `{date}`, `{password}`; or say "a random email"). The value fits the field (type, `maxlength`, `min`/`max`),
+  carries a `flows` marker and uses the reserved `example.test` domain, so nothing is sent to a real address. The test
+  makes a fresh value on every run, and one kind is one value within a flow (sign up with it, then log in with it).
+  Each run leaves such rows in the app's database: use a local or test database.
+
+Text you only check on screen ("Welcome back") stays as written: it is an expectation, not data.
 
 Controls are found by label, button, link, or ARIA role (radio, tab, menu item, checkbox, option, switch), and
 said loosely ("account menu" finds "Account menu VC").

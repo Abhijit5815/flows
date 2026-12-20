@@ -1,5 +1,6 @@
 import type { Locator, Page } from 'playwright-core';
 import { FlowsError } from '../shared/errors.ts';
+import { genValue, KINDS, type Gen, type Kind } from './testdata.ts';
 
 // A person tells Flows what to do in a browser window, one line at a time. Every line that works is kept as a step,
 // and "save" writes the steps as a Playwright test for the regression suite. The words the person used are the
@@ -16,7 +17,7 @@ export type Step =
   | { do: 'open'; path: string }
   | { do: 'wait'; ms: number }
   | { do: 'waitText'; text: string }
-  | { do: 'fill'; how: How; text: string; value: string; secret: boolean }
+  | { do: 'fill'; how: How; text: string; value: string; secret: boolean; gen?: Gen }
   | { do: 'click'; how: How; text: string; within?: string; first?: boolean; calls?: Call[] }
   | { do: 'expectText'; text: string }
   | { do: 'expectUrl'; path: string };
@@ -56,7 +57,11 @@ export function parseCommand(line: string, origin?: string): Command | undefined
     case 'type':
     case 'enter': {
       const parts = /^(.+?)\s+(?:with|=)\s+(.+)$/s.exec(rest);
-      return parts === null ? undefined : { kind: 'step', step: { do: 'fill', how: 'label', text: unquote(parts[1] ?? ''), value: unquote(parts[2] ?? ''), secret: false } };
+      if (parts === null) return undefined;
+      const value = unquote(parts[2] ?? '');
+      const made = /^\{(\w+)\}$/.exec(value)?.[1] as Kind | undefined; // {email}: make one up
+      if (made !== undefined && !KINDS.includes(made)) return undefined;
+      return { kind: 'step', step: { do: 'fill', how: 'label', text: unquote(parts[1] ?? ''), value, secret: false, ...(made === undefined ? {} : { gen: { kind: made } }) } };
     }
     case 'click':
     case 'press':
@@ -100,6 +105,8 @@ const CLICKABLE: How[] = ['button', 'link', ...ROLES, 'text'];
 // Words that mean a click changes or removes data: said loosely, such a button is not guessed at.
 const DESTRUCTIVE = /\b(delete|remove|cancel|reset|erase|destroy|pay|purchase|buy|deactivate|unsubscribe|log ?out)\b/i;
 // A field or value that holds a secret.
+// A field that says who the person is: kept in flows.env like a secret, so a test is not tied to one account.
+const IDENTITY = /\b(e-?mail|phone|mobile|username|user name|login)\b/i;
 export const SECRET = /pass(word|code)?|secret|token|\bpin\b|otp|\bcvv\b/i;
 const SCOPE = 'li, tr, article, section, form, td, p, div';
 const scopeOf = (page: Page, within: string | undefined): Page | Locator => (within === undefined ? page : page.locator(SCOPE).filter({ hasText: within }).last());
@@ -138,7 +145,10 @@ export const settle = async (page: Page): Promise<void> => {
 
 // Does one step in the page. Returns what to record (the way it was found is filled in) and the path the page ended
 // on, so a click that moved the person to another page records that page as an expectation.
-export async function perform(page: Page, step: Step, origin: string): Promise<Step[]> {
+// `ask` is how a value that is not known yet is requested from the person (a masked box in the browser).
+export type Ask = (key: string, label: string) => Promise<string | undefined>;
+const made = new WeakMap<Page, Map<Kind, string>>();
+export async function perform(page: Page, step: Step, origin: string, ask?: Ask): Promise<Step[]> {
   switch (step.do) {
     case 'open':
       await page.goto(new URL(step.path, origin).href);
@@ -153,15 +163,29 @@ export async function perform(page: Page, step: Step, origin: string): Promise<S
     case 'fill': {
       const { how, locator } = await find(page, FIELD, step.text);
       // "$FLOWS_PASSWORD" is read from the environment, so a secret never has to be said, typed or sent anywhere.
-      const named = /^\$(FLOWS_[A-Z0-9_]+)$/.exec(step.value)?.[1];
-      const value = named === undefined ? step.value : process.env[named];
-      if (value === undefined) throw new FlowsError(`${named} is not set in the environment Flows runs in`);
-      const password = (await locator.getAttribute('type')) === 'password';
+      const type = await locator.getAttribute('type');
+      if (step.gen !== undefined) {
+        // Made up here, within what the field allows; the test makes its own, fresh, on every run.
+        const limit = Number(await locator.getAttribute('maxlength')) || undefined;
+        const [min, max] = [Number(await locator.getAttribute('min')), Number(await locator.getAttribute('max'))];
+        const gen: Gen = { kind: step.gen.kind, ...(limit === undefined ? {} : { limit }), ...(Number.isFinite(min) && Number.isFinite(max) && (await locator.getAttribute('max')) !== null && (await locator.getAttribute('min')) !== null ? { min, max } : {}) };
+        const once = made.get(page) ?? new Map<Kind, string>();
+        made.set(page, once);
+        const value = once.get(gen.kind) ?? genValue(gen);
+        once.set(gen.kind, value);
+        await locator.fill(value);
+        return [{ ...step, value, how, gen, secret: false }];
+      }
+      // "$FLOWS_PASSWORD" (or "?") is read from the environment, so a secret never has to be said, typed or sent anywhere.
+      const named = step.value === '?' ? ENV(step.text) : /^\$(FLOWS_[A-Z0-9_]+)$/.exec(step.value)?.[1];
+      const value = named === undefined ? step.value : process.env[named] ?? (await ask?.(named, step.text));
+      if (value === undefined) throw new FlowsError(`${named} is not known: put it in flows.env as ${named}=...`);
+      const password = type === 'password';
       // A secret goes only into a field that holds one: a page cannot talk Flows into typing it somewhere visible.
-      if (named !== undefined && !password && !SECRET.test(step.text)) throw new FlowsError(`${named} is a secret, and "${step.text}" is not a password field`);
+      if (named !== undefined && !password && !SECRET.test(step.text) && type !== 'email' && !IDENTITY.test(step.text)) throw new FlowsError(`${named} is a secret, and "${step.text}" is not a password field`);
       await locator.fill(value);
-      // A password is never written to the test; it comes from the environment when the test runs.
-      return [{ ...step, value, how, secret: named !== undefined || password }];
+      // Passwords and who-you-log-in-as are never written to the test: it reads them from flows.env when it runs.
+      return [{ ...step, value, how, secret: named !== undefined || password || type === 'email' || IDENTITY.test(step.text) }];
     }
     case 'click': {
       const { how, locator, first, text: full } = await find(scopeOf(page, step.within), CLICKABLE, step.text, true);
@@ -213,7 +237,7 @@ export function lineOf(step: Step, relative = false): string {
     case 'waitText':
       return `await page.getByText(${q(step.text)}).first().waitFor();`;
     case 'fill':
-      return `await ${CODE[step.how](step.text)}.fill(${step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value)});`;
+      return `await ${CODE[step.how](step.text)}.fill(${step.gen ? `generated.${step.gen.kind}` : step.secret ? `process.env.${ENV(step.text)} ?? ''` : q(step.value)});`;
     case 'click':
       return `await ${step.within === undefined ? CODE[step.how](step.text) : CODE[step.how](step.text).replace(/^page\./, `page.locator(${q(SCOPE)}).filter({ hasText: ${q(step.within)} }).last().`)}${step.first === true ? '.first()' : ''}.click();`;
     case 'expectText':
@@ -237,7 +261,7 @@ export function plain(step: Step): string {
     case 'waitText':
       return `Waited for "${step.text}"`;
     case 'fill':
-      return step.secret ? `Typed a password into ${step.text}` : `Typed "${step.value}" into ${step.text}`;
+      return step.gen ? `Typed made-up ${step.gen.kind === 'text' ? 'text' : `${'aeiou'.includes(step.gen.kind[0] ?? '') ? 'an' : 'a'} ${step.gen.kind}`} into ${step.text}` : step.secret ? `Typed a saved value into ${step.text}` : `Typed "${step.value}" into ${step.text}`;
     case 'click':
       return `Clicked ${step.text}${step.within === undefined ? '' : ` on "${step.within}"`}${step.first === true ? ' (the first of several)' : ''}`;
     case 'expectText':

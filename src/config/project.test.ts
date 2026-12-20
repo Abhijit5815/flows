@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CATEGORIES } from '../model/category.ts';
 import { ConfigError } from '../shared/errors.ts';
-import { addRepo, apiKey, categories, configFile, findRepo, initProject, loadProject, projectDataDir, setFramework, storageDir, threshold } from './project.ts';
+import { addRepo, categories, configFile, initProject, loadProject, projectDataDir, storageDir } from './project.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'flows-config-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -27,12 +27,9 @@ test('init writes only id, name and repos; loading fills in every default', () =
   assert.deepEqual(Object.keys(written).sort(), ['id', 'name', 'repos', 'schema_version']);
 
   const { config } = loadProject(root);
-  assert.deepEqual(config.llm, { provider: 'openai-compatible', base_url: 'http://localhost:11434/v1', model: 'llama3.2:3b', timeout_ms: 120_000 });
-  assert.deepEqual(config.embedder, { provider: 'local', model: 'bge-small-en-v1.5' });
-  assert.deepEqual(threshold(config, 'destructive-risk'), { min_prob: 0.7, min_margin: 0.1 });
   assert.equal(categories(config), DEFAULT_CATEGORIES);
-  assert.deepEqual(config.explorer, { max_pages: 50, max_depth: 3, min_safe_prob: 0.8, logins: {}, test_hosts: [], test_prefix: 'Test Flows ', safe_requests: [] });
-  assert.equal(config.engine.observed_only_weight, 0.9);
+  assert.equal(config.browser, undefined);
+  assert.equal(config.engine.source_only_weight, 0.9);
 });
 
 test('init refuses to overwrite an existing project', () => {
@@ -51,9 +48,9 @@ test('a config that is not JSON, or has invalid values, is a ConfigError', () =>
   writeFileSync(configFile(root), '{ not json');
   assert.throws(() => loadProject(root), isConfigError(/not valid JSON/));
 
-  const raw = { schema_version: 0, id: crypto.randomUUID(), name: 'demo', repos: [], llm: { provider: 'openai-compatible', base_url: 'nope', model: 'm' } };
+  const raw = { schema_version: 0, id: crypto.randomUUID(), name: 'demo', repos: [{ path: 'x', role: 'mobile' }] };
   writeFileSync(configFile(root), JSON.stringify(raw));
-  assert.throws(() => loadProject(root), isConfigError(/base_url/));
+  assert.throws(() => loadProject(root), isConfigError(/role/));
 });
 
 test('repos are stored relative to the project root, one per path and role', () => {
@@ -74,23 +71,6 @@ test('repos are stored relative to the project root, one per path and role', () 
   assert.throws(() => addRepo(project, 'apps/missing', 'web'), isConfigError(/not a directory/));
 });
 
-test('a repo can pin its framework, and the pin can be cleared', () => {
-  const root = freshRoot();
-  let project = addRepo(addRepo(initProject(root, 'demo'), 'apps/api', 'api'), 'apps/api', 'web');
-  project = setFramework(project, findRepo(project, './apps/api', 'api'), 'express');
-  assert.deepEqual(loadProject(root).config.repos, [
-    { path: 'apps/api', role: 'api', framework: 'express' },
-    { path: 'apps/api', role: 'web' },
-  ]);
-  project = setFramework(project, findRepo(project, 'apps/api', 'api'), undefined);
-  assert.deepEqual(loadProject(root).config.repos, [
-    { path: 'apps/api', role: 'api' },
-    { path: 'apps/api', role: 'web' },
-  ]);
-  assert.throws(() => findRepo(project, 'apps/api'), isConfigError(/registered as both web and api/));
-  assert.throws(() => findRepo(project, 'apps/web'), isConfigError(/apps\/web is not registered/));
-});
-
 test('storage: config value, then FLOWS_HOME, then ~/.cache/flows', () => {
   const root = freshRoot();
   const project = initProject(root, 'demo');
@@ -106,15 +86,6 @@ test('storage: config value, then FLOWS_HOME, then ~/.cache/flows', () => {
     if (saved === undefined) delete process.env.FLOWS_HOME;
     else process.env.FLOWS_HOME = saved;
   }
-});
-
-test('API keys come from the named environment variable, and a missing one is an error', () => {
-  const config = { provider: 'openai-compatible' as const, base_url: 'http://localhost:11434/v1', model: 'm', timeout_ms: 1000 };
-  assert.equal(apiKey(config), undefined);
-  process.env.FLOWS_TEST_KEY = 'k';
-  assert.equal(apiKey({ ...config, api_key_env: 'FLOWS_TEST_KEY' }), 'k');
-  delete process.env.FLOWS_TEST_KEY;
-  assert.throws(() => apiKey({ ...config, api_key_env: 'FLOWS_TEST_KEY' }), isConfigError(/FLOWS_TEST_KEY is not set/));
 });
 
 test("a copied project keeps the id but never shares the original's cache", () => {

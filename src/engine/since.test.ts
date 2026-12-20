@@ -5,12 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addRepo, categories } from '../config/project.ts';
-import type { Decider } from '../decider/decider.ts';
 import { scanRepo } from '../ingest/pipeline.ts';
 import { tempProject } from '../shared/testing/project.ts';
-import { MemoryTraceSink } from '../trace/sink.ts';
 import { refreshFlows } from './engine.ts';
-import { OptionalLlm } from './llm.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'flows-since-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -20,8 +17,7 @@ test('a scan says what is new, changed or renamed since the one before, and a pe
   cpSync(fileURLToPath(new URL('../../fixtures/apps/next-basic/', import.meta.url)), fixture, { recursive: true });
   const project = addRepo(tempProject(join(tmp, 'project')), fixture, 'web');
   const repo = project.config.repos[0];
-  const unsure: Decider = { decide: async () => ({ label: 'unknown', prob: 0.5, all_probs: {}, version: 'stub' }) };
-  const deps = { decider: unsure, grounding: unsure, llm: new OptionalLlm(undefined, join(tmp, 'llm.json'), () => undefined), trace: new MemoryTraceSink(), categories: categories(project.config), categoryLabels: [], config: project.config.engine };
+  const deps = { categories: categories(project.config), config: project.config.engine };
   const scan = async (isScan = true) => {
     const { graph } = await scanRepo(project, repo);
     assert.ok(graph);
@@ -58,8 +54,7 @@ test('a route whose path was renamed, with the same handler, is one updated flow
   cpSync(fileURLToPath(new URL('../../fixtures/apps/express-basic/', import.meta.url)), fixture, { recursive: true });
   const project = addRepo(tempProject(join(tmp, 'project-api')), fixture, 'api');
   const repo = project.config.repos[0];
-  const unsure: Decider = { decide: async () => ({ label: 'unknown', prob: 0.5, all_probs: {}, version: 'stub' }) };
-  const deps = { decider: unsure, grounding: unsure, llm: new OptionalLlm(undefined, join(tmp, 'llm2.json'), () => undefined), trace: new MemoryTraceSink(), categories: categories(project.config), categoryLabels: [], config: project.config.engine };
+  const deps = { categories: categories(project.config), config: project.config.engine };
   const scan = async () => {
     const { graph } = await scanRepo(project, repo);
     assert.ok(graph);

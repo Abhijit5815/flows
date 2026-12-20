@@ -1,5 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type LaunchOptions } from 'playwright-core';
-import { LiveError } from '../shared/errors.ts';
+import { FlowsError } from '../shared/errors.ts';
 
 const INSTALL = `npx playwright-core install chromium${process.platform === 'linux' ? ' --with-deps' : ''}`;
 
@@ -28,8 +28,8 @@ export async function launchBrowser(configured: string | undefined, headless: bo
       failures.push(`${name}: ${firstLine(error)}`);
     }
   }
-  if (configured !== undefined) throw new LiveError(`can't start the browser "${configured}" set in explorer.browser: ${failures[0]}`);
-  throw new LiveError(`no browser found: tried Google Chrome, Microsoft Edge and Playwright's Chromium. Install one of them, or run: ${INSTALL}`);
+  if (configured !== undefined) throw new FlowsError(`can't start the browser "${configured}" set as browser in .flows/config.json: ${failures[0]}`);
+  throw new FlowsError(`no browser found: tried Google Chrome, Microsoft Edge and Playwright's Chromium. Install one of them, or run: ${INSTALL}`);
 }
 
 // A fresh, empty profile for each run, never the person's own. Service workers are blocked because route() can't

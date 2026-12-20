@@ -21,7 +21,7 @@ test("a user's mistakes get one line and exit 1", () => {
   mkdirSync(join(dir, 'web'), { recursive: true });
   assert.deepEqual(flows(dir, '--version'), { status: 1, out: '', err: 'flows: unknown option --version; see "flows help"' });
   assert.equal(flows(dir, 'init').status, 0);
-  const none = 'flows: no repos registered yet; run "flows repo add <path> --role web|api" first';
+  const none = 'flows: no supported framework found here (Next.js, Express, NestJS); point at a folder with "flows repo add <path> --role web|api"';
   for (const args of [['scan'], ['show', 'flows'], ['export']]) assert.deepEqual(flows(dir, ...args), { status: 1, out: '', err: none }, args.join(' '));
   assert.deepEqual(flows(dir, 'repo', 'add', 'web', '--role', 'backend'), { status: 1, out: '', err: 'flows: the role must be web or api, not "backend"' });
   assert.equal(flows(dir, 'repo', 'add', 'web', '--role', 'web').status, 0);

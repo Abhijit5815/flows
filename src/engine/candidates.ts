@@ -34,7 +34,6 @@ export function draft(kind: Flow['kind'], key: string, steps: DraftStep[], graph
     name: flowName({ steps: all }, graph) ?? key,
     category: FALLBACK_CATEGORY_ID, // classify, verify and the judge fill in the rest
     kind,
-    origin: 'source',
     status: 'unverified',
     confidence: 0,
     enabled: false,

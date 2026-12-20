@@ -1,0 +1,715 @@
+{
+ "note": "Hand-labelled flow texts the word rules in src/engine/classify.ts are scored on. The rules were written while looking at these, so the scores are an upper bound on unseen apps.",
+ "category": [
+  [
+   "Log in with email and password",
+   "auth"
+  ],
+  [
+   "Sign up for a new account",
+   "auth"
+  ],
+  [
+   "Reset a forgotten password",
+   "auth"
+  ],
+  [
+   "Log out of the app",
+   "auth"
+  ],
+  [
+   "Verify email address from the confirmation link",
+   "auth"
+  ],
+  [
+   "Sign in with Google",
+   "auth"
+  ],
+  [
+   "Enter a two-factor code at login",
+   "auth"
+  ],
+  [
+   "Continue as a guest",
+   "auth"
+  ],
+  [
+   "Browse products in a category",
+   "browse"
+  ],
+  [
+   "View an order's details",
+   "browse"
+  ],
+  [
+   "Open the dashboard overview",
+   "browse"
+  ],
+  [
+   "Read a blog post",
+   "browse"
+  ],
+  [
+   "View another player's profile page",
+   "browse"
+  ],
+  [
+   "Page through the invoice list",
+   "browse"
+  ],
+  [
+   "Open the pricing page",
+   "browse"
+  ],
+  [
+   "View the archive of past games",
+   "browse"
+  ],
+  [
+   "Create a new invoice",
+   "create-edit"
+  ],
+  [
+   "Edit an existing invoice",
+   "create-edit"
+  ],
+  [
+   "Add a product to the catalog",
+   "create-edit"
+  ],
+  [
+   "Upload a document to a project",
+   "create-edit"
+  ],
+  [
+   "Write and publish a blog post",
+   "create-edit"
+  ],
+  [
+   "Create a new game and share its code",
+   "create-edit"
+  ],
+  [
+   "Update a customer's billing address",
+   "create-edit"
+  ],
+  [
+   "Duplicate an existing project",
+   "create-edit"
+  ],
+  [
+   "Search products by name",
+   "search"
+  ],
+  [
+   "Filter invoices by status",
+   "search"
+  ],
+  [
+   "Search for a user by email",
+   "search"
+  ],
+  [
+   "Sort the results by date",
+   "search"
+  ],
+  [
+   "Find a game by its code",
+   "search"
+  ],
+  [
+   "Search the documentation",
+   "search"
+  ],
+  [
+   "Filter customers by country",
+   "search"
+  ],
+  [
+   "Use autocomplete to find a city",
+   "search"
+  ],
+  [
+   "Change account password from settings",
+   "settings"
+  ],
+  [
+   "Update display name and avatar",
+   "settings"
+  ],
+  [
+   "Change notification preferences",
+   "settings"
+  ],
+  [
+   "Switch the interface language",
+   "settings"
+  ],
+  [
+   "Connect a GitHub account in settings",
+   "settings"
+  ],
+  [
+   "Change the theme to dark mode",
+   "settings"
+  ],
+  [
+   "Manage API keys for my account",
+   "settings"
+  ],
+  [
+   "Delete my account from settings",
+   "settings"
+  ],
+  [
+   "Admin bans a user",
+   "admin"
+  ],
+  [
+   "Admin views all users",
+   "admin"
+  ],
+  [
+   "Admin changes a user's role",
+   "admin"
+  ],
+  [
+   "Moderator removes a reported post",
+   "admin"
+  ],
+  [
+   "Admin views system audit logs",
+   "admin"
+  ],
+  [
+   "Admin configures feature flags",
+   "admin"
+  ],
+  [
+   "Admin impersonates a user for support",
+   "admin"
+  ],
+  [
+   "Admin exports all customer data",
+   "admin"
+  ],
+  [
+   "Sign in using a magic link sent by email",
+   "auth"
+  ],
+  [
+   "Register with a username and password",
+   "auth"
+  ],
+  [
+   "View the details of a single invoice",
+   "browse"
+  ],
+  [
+   "Look through the list of customers",
+   "browse"
+  ],
+  [
+   "Create a new customer record",
+   "create-edit"
+  ],
+  [
+   "Change the amount on an invoice and save it",
+   "create-edit"
+  ],
+  [
+   "Search invoices by customer name",
+   "search"
+  ],
+  [
+   "Filter the product list by price range",
+   "search"
+  ],
+  [
+   "Change the email address on my account",
+   "settings"
+  ],
+  [
+   "Turn off marketing emails",
+   "settings"
+  ],
+  [
+   "Admin suspends a misbehaving account",
+   "admin"
+  ],
+  [
+   "Administrator reviews the list of all organizations",
+   "admin"
+  ],
+  [
+   "Request a password reset email",
+   "auth"
+  ],
+  [
+   "Sign out from all devices",
+   "auth"
+  ],
+  [
+   "Open a product page from the home page",
+   "browse"
+  ],
+  [
+   "View the revenue chart on the dashboard",
+   "browse"
+  ],
+  [
+   "Start a new chess game",
+   "create-edit"
+  ],
+  [
+   "Add a new task to a project board",
+   "create-edit"
+  ],
+  [
+   "Look up an order by its number",
+   "search"
+  ],
+  [
+   "Narrow results by tag",
+   "search"
+  ],
+  [
+   "Update my profile bio",
+   "settings"
+  ],
+  [
+   "Set my time zone",
+   "settings"
+  ],
+  [
+   "Admin resets another user's password",
+   "admin"
+  ],
+  [
+   "Admin approves pending sign-ups",
+   "admin"
+  ],
+  [
+   "Log in as a guest player",
+   "auth"
+  ],
+  [
+   "Enter the one-time code to finish signing in",
+   "auth"
+  ],
+  [
+   "Read the latest announcements",
+   "browse"
+  ],
+  [
+   "Watch a replay of a finished game",
+   "browse"
+  ],
+  [
+   "Edit the title of a post",
+   "create-edit"
+  ],
+  [
+   "Create a draft invoice to send later",
+   "create-edit"
+  ],
+  [
+   "Search games by player name",
+   "search"
+  ],
+  [
+   "Type in the search bar and pick a suggestion",
+   "search"
+  ],
+  [
+   "Change my password while signed in",
+   "settings"
+  ],
+  [
+   "Pick a different chess board theme",
+   "settings"
+  ],
+  [
+   "Admin deletes spam comments in bulk",
+   "admin"
+  ],
+  [
+   "Admin views billing for every customer",
+   "admin"
+  ],
+  [
+   "Create an account with GitHub",
+   "auth"
+  ],
+  [
+   "Session expires and the user signs in again",
+   "auth"
+  ],
+  [
+   "Open a user's public profile",
+   "browse"
+  ],
+  [
+   "Scroll through recent activity",
+   "browse"
+  ],
+  [
+   "Upload an image to a product listing",
+   "create-edit"
+  ],
+  [
+   "Rename a folder",
+   "create-edit"
+  ],
+  [
+   "Filter users by role",
+   "search"
+  ],
+  [
+   "Find invoices from last month",
+   "search"
+  ],
+  [
+   "Enable two-factor authentication in security settings",
+   "settings"
+  ],
+  [
+   "Disconnect a linked Google account",
+   "settings"
+  ],
+  [
+   "Admin grants moderator rights to a user",
+   "admin"
+  ],
+  [
+   "Admin edits global site settings",
+   "admin"
+  ],
+  [
+   "Confirm a new account with the code from the welcome email",
+   "auth"
+  ],
+  [
+   "Log in and land on the dashboard",
+   "auth"
+  ],
+  [
+   "View order history",
+   "browse"
+  ],
+  [
+   "Open the about page",
+   "browse"
+  ],
+  [
+   "Add a line item to an order",
+   "create-edit"
+  ],
+  [
+   "Fill in and submit the new project form",
+   "create-edit"
+  ],
+  [
+   "Search across all documents",
+   "search"
+  ],
+  [
+   "Sort customers by total spent",
+   "search"
+  ],
+  [
+   "Change the default currency for my account",
+   "settings"
+  ],
+  [
+   "Edit my notification schedule",
+   "settings"
+  ],
+  [
+   "Support staff looks up any user's account",
+   "admin"
+  ],
+  [
+   "Admin reads the error log",
+   "admin"
+  ]
+ ],
+ "destructive": [
+  [
+   "page: / (public games, join game, create game) -> GET /v1/games",
+   "safe"
+  ],
+  [
+   "page: /[code] (game auth wrapper) -> GET /v1/games/:code",
+   "safe"
+  ],
+  [
+   "page: /settings",
+   "safe"
+  ],
+  [
+   "page: /user/[name] (copy link) -> GET /v1/users/:name",
+   "safe"
+  ],
+  [
+   "page: /archive/[id] (archived game) -> GET /v1/games",
+   "safe"
+  ],
+  [
+   "form: join game (join game code) -> submit join game -> GET /v1/games/:code on /",
+   "safe"
+  ],
+  [
+   "form: create game (create unlisted, create starting side) -> submit create game -> POST /v1/games on /",
+   "safe"
+  ],
+  [
+   "form: auth modal (guest name, login name, login password, register name, register email, register password) -> submit auth -> POST /v1/auth/guest on /",
+   "safe"
+  ],
+  [
+   "form: auth modal (guest name, login name, login password, register name, register email, register password) -> submit auth -> POST /v1/auth/login on /",
+   "safe"
+  ],
+  [
+   "form: auth modal (guest name, login name, login password, register name, register email, register password) -> submit auth -> POST /v1/auth/register on /",
+   "safe"
+  ],
+  [
+   "click: click logout -> POST /v1/auth/logout on /",
+   "safe"
+  ],
+  [
+   "form: game page (chat input) -> chat click send on /[code]",
+   "destructive"
+  ],
+  [
+   "form: settings (update username, update email, update password) -> update account -> PATCH /v1/auth on /settings",
+   "destructive"
+  ],
+  [
+   "GET /v1/auth -> get current session",
+   "safe"
+  ],
+  [
+   "PATCH /v1/auth -> update user",
+   "destructive"
+  ],
+  [
+   "POST /v1/auth/guest -> guest session",
+   "safe"
+  ],
+  [
+   "POST /v1/auth/logout -> logout session",
+   "safe"
+  ],
+  [
+   "POST /v1/auth/register -> register user",
+   "safe"
+  ],
+  [
+   "POST /v1/auth/login -> login user",
+   "safe"
+  ],
+  [
+   "GET /v1/games -> get games",
+   "safe"
+  ],
+  [
+   "POST /v1/games -> create game",
+   "safe"
+  ],
+  [
+   "GET /v1/games/:code -> get active game",
+   "safe"
+  ],
+  [
+   "GET /v1/users/:name -> get user profile",
+   "safe"
+  ],
+  [
+   "page: / (acme logo)",
+   "safe"
+  ],
+  [
+   "page: /login (acme logo, login form)",
+   "safe"
+  ],
+  [
+   "page: /dashboard (cards skeleton, card wrapper, revenue chart skeleton, revenue chart, latest invoices skeleton, latest invoices)",
+   "safe"
+  ],
+  [
+   "page: /dashboard/invoices (search, create invoice, invoices table skeleton, invoices table, pagination)",
+   "safe"
+  ],
+  [
+   "page: /dashboard/customers (customers table)",
+   "safe"
+  ],
+  [
+   "page: /dashboard/invoices/create (breadcrumbs, form)",
+   "safe"
+  ],
+  [
+   "page: /dashboard/invoices/[id]/edit (breadcrumbs, edit invoice form)",
+   "safe"
+  ],
+  [
+   "form: login form (email, password) -> authenticate on /login",
+   "safe"
+  ],
+  [
+   "form: side nav () -> side nav action on /dashboard",
+   "safe"
+  ],
+  [
+   "form: delete invoice () -> delete invoice on /dashboard/invoices",
+   "destructive"
+  ],
+  [
+   "form: form (customer id, amount, status) -> create invoice on /dashboard/invoices/create",
+   "safe"
+  ],
+  [
+   "form: edit invoice form (customer id, amount, status) -> update invoice on /dashboard/invoices/[id]/edit",
+   "destructive"
+  ],
+  [
+   "POST /signup -> auth controller sign up",
+   "safe"
+  ],
+  [
+   "POST /login -> auth controller log in",
+   "safe"
+  ],
+  [
+   "POST /logout -> auth controller log out",
+   "safe"
+  ],
+  [
+   "GET /users -> user controller get users",
+   "safe"
+  ],
+  [
+   "GET /users/:id(\\d+) -> user controller get user by id",
+   "safe"
+  ],
+  [
+   "POST /users -> user controller create user",
+   "safe"
+  ],
+  [
+   "PUT /users/:id(\\d+) -> user controller update user",
+   "destructive"
+  ],
+  [
+   "DELETE /users/:id(\\d+) -> user controller delete user",
+   "destructive"
+  ],
+  [
+   "DELETE /api/v1/orders/:orderId -> orders cancel",
+   "destructive"
+  ],
+  [
+   "PATCH /api/v1/users/:id -> update",
+   "destructive"
+  ],
+  [
+   "form: profile form (name, email, street, city) -> handle submit -> PATCH /api/me on /account",
+   "destructive"
+  ],
+  [
+   "form: orders page () -> cancel order -> DELETE /api/orders/:orderId on /account/orders",
+   "destructive"
+  ],
+  [
+   "GET /api/v1/admin/stats -> admin controller stats",
+   "safe"
+  ],
+  [
+   "GET /api/v1/orders/:orderId -> orders get by id",
+   "safe"
+  ],
+  [
+   "GET /api/v1/orders -> orders list",
+   "safe"
+  ],
+  [
+   "POST /api/v1/orders -> orders create",
+   "safe"
+  ],
+  [
+   "GET /api/v1/products",
+   "safe"
+  ],
+  [
+   "GET /api/v1/products/:id",
+   "safe"
+  ],
+  [
+   "POST /api/v1/users/register -> register",
+   "safe"
+  ],
+  [
+   "POST /api/v1/users/login -> login",
+   "safe"
+  ],
+  [
+   "GET /api/v1/users/me -> me",
+   "safe"
+  ],
+  [
+   "GET /api/v1/users/:id -> get by id",
+   "safe"
+  ],
+  [
+   "GET /health",
+   "safe"
+  ],
+  [
+   "page: / (promo)",
+   "safe"
+  ],
+  [
+   "page: /cart -> GET /api/cart",
+   "safe"
+  ],
+  [
+   "page: /login (login form)",
+   "safe"
+  ],
+  [
+   "page: /account (profile form)",
+   "safe"
+  ],
+  [
+   "page: /products (product card) -> GET /api/products",
+   "safe"
+  ],
+  [
+   "page: /products/[id] (add to cart button) -> GET /api/products/:id",
+   "safe"
+  ],
+  [
+   "page: /account/orders -> GET /api/orders",
+   "safe"
+  ],
+  [
+   "page: /docs/[...slug]",
+   "safe"
+  ],
+  [
+   "form: header () -> header action -> POST /api/auth/logout on /",
+   "safe"
+  ],
+  [
+   "form: login form (email, password) -> login -> POST /api/auth/login on /login",
+   "safe"
+  ],
+  [
+   "click: add to cart button on click -> POST /api/cart/items on /products",
+   "safe"
+  ]
+ ]
+}

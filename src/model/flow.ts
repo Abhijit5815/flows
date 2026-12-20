@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EvidenceSchema, type Evidence } from './evidence.ts';
+import { EvidenceSchema } from './evidence.ts';
 
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
 
@@ -81,12 +81,7 @@ export const StepSchema = z
     session: z.object({ header: z.string().min(1).optional(), scheme: z.string().min(1).optional(), cookie: z.string().min(1).optional(), token: z.string().min(1).optional() }).optional(),
     // A UI flow's API call: the backend route that answers it (its API flow, and the route as evidence).
     answered_by: z.object({ flow: z.string().min(1), evidence: EvidenceListSchema }).optional(),
-    // Export only, with live runs: whether the running app showed this step (a blocked write never does).
-    observed: z.boolean().optional(),
-    // Export only: the logins whose live run showed it ("innovator"; "signed out"), what a real answer looked like, and
-    // how to get an id the path needs (create one, or list and pick one).
-    observed_as: z.array(z.string()).optional(),
-    response_example: z.unknown().optional(),
+    // Export only: how to get an id the path needs (create one, or list and pick one).
     setup: z.array(z.object({ param: z.string().min(1), create: z.string().optional(), body: z.record(z.string(), z.unknown()).optional(), list: z.string().optional() })).optional(),
     enabled: z.boolean(),
     subflow_ref: z.string().min(1).optional(),
@@ -109,17 +104,7 @@ export const StepSchema = z
     }
   });
 
-const FLOW_STATUSES = ['confirmed', 'verified', 'observed-only', 'unreachable', 'unverified', 'rejected'] as const;
-const FLOW_ORIGINS = ['source', 'observed', 'both'] as const;
-
-// From the status definitions in PLAN.md §4.
-const REQUIRED_ORIGIN: Partial<Record<(typeof FLOW_STATUSES)[number], (typeof FLOW_ORIGINS)[number]>> = {
-  confirmed: 'both',
-  verified: 'source',
-  'observed-only': 'observed',
-};
-
-const isObserved = (evidence: Evidence) => evidence.type !== 'code';
+const FLOW_STATUSES = ['verified', 'unreachable', 'unverified', 'rejected'] as const;
 
 export const FlowSchema = z
   .object({
@@ -129,7 +114,6 @@ export const FlowSchema = z
     description: z.string().min(1).optional(),
     category: z.string().min(1),
     kind: z.enum(['ui', 'api']),
-    origin: z.enum(FLOW_ORIGINS),
     status: z.enum(FLOW_STATUSES),
     confidence: z.number().min(0).max(1),
     enabled: z.boolean(),
@@ -142,10 +126,6 @@ export const FlowSchema = z
   .superRefine((flow, ctx) => {
     const issue = (path: PropertyKey[], message: string) => ctx.addIssue({ code: 'custom', path, message });
 
-    const requiredOrigin = REQUIRED_ORIGIN[flow.status];
-    if (requiredOrigin !== undefined && flow.origin !== requiredOrigin) {
-      issue(['origin'], `status "${flow.status}" needs origin "${requiredOrigin}"`);
-    }
 
     const seenIds = new Set<string>();
     flow.steps.forEach((step, i) => {
@@ -153,13 +133,6 @@ export const FlowSchema = z
       seenIds.add(step.id);
       if (flow.kind === 'api' && step.kind === 'ui') issue(['steps', i, 'kind'], 'api flows have no ui steps');
       if (step.subflow_ref === flow.id) issue(['steps', i, 'subflow_ref'], 'a flow cannot use itself as a subflow');
-      if (flow.origin === 'source') {
-        if (step.evidence.some(isObserved)) issue(['steps', i, 'evidence'], 'source flows cite code evidence only');
-        if (step.check?.evidence.some(isObserved)) issue(['steps', i, 'check', 'evidence'], 'source flows cite code evidence only');
-        if (step.errors?.some((error) => error.evidence.some(isObserved)) || step.request?.body?.evidence.some(isObserved)) {
-          issue(['steps', i, 'errors'], 'source flows cite code evidence only');
-        }
-      }
     });
   });
 

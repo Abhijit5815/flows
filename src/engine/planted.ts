@@ -71,11 +71,6 @@ export const API_FAKES: Fake[] = [
   }) },
   { name: 'a made-up name', make: one((kit) => ({ ...kit.copy('GET /api/v1/orders'), name: "Refund the customer's payment" })) },
   { name: 'a made-up description', make: one((kit) => ({ ...kit.copy('GET /api/v1/orders'), description: 'Charges the saved card and emails a receipt' })) },
-  { name: 'observed evidence in a source flow', make: one((kit) => {
-    const flow = kit.copy('GET /api/v1/products');
-    last(flow).evidence.push({ type: 'network', ref: 'GET /api/v1/products 200' });
-    return flow;
-  }) },
   { name: 'a step with no evidence', make: one((kit) => {
     const flow = kit.copy('GET /api/v1/products');
     last(flow).evidence = [];

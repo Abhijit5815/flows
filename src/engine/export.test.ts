@@ -7,10 +7,10 @@ import type { FlowSet } from './store.ts';
 
 const step = { id: 's1', kind: 'ui' as const, claim: 'Open /', evidence: [{ type: 'code' as const, node_id: 'web:page:/', ref: 'app/page.tsx:1' }], check: null, enabled: true };
 const flow = (id: string, change: Partial<Flow> = {}): Flow => ({
-  schema_version: 0, id, name: id, category: 'browse', kind: 'ui', origin: 'source', status: 'verified', confidence: 0.9,
+  schema_version: 0, id, name: id, category: 'browse', kind: 'ui', status: 'verified', confidence: 0.9,
   enabled: true, destructive: 'no', priority: 'medium', tags: [], version: 1, steps: [step], ...change,
 });
-const set = (flows: Flow[]): FlowSet => ({ flows, reasons: {}, rejected: [], decisions: {}, unreachable: [], notes: [], runs: [], roles: [], gone: [], qa: {} });
+const set = (flows: Flow[]): FlowSet => ({ flows, reasons: {}, rejected: [], unreachable: [], notes: [], gone: [] });
 const browse: Category = { id: 'browse', name: 'Browse', color: '#336699', editable: true, enabled: true };
 
 test('export: enabled flows in enabled categories, with the subflows they run even when those are off', () => {

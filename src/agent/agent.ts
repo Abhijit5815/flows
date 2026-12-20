@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { FlowsError } from '../shared/errors.ts';
 
@@ -8,17 +6,19 @@ import { FlowsError } from '../shared/errors.ts';
 // locators (a field's label, a button's text), so the test finds things the way they described them.
 // shortcut: a fixed grammar, no free-form language; a coding assistant turns plain words into these lines.
 
+// A request the app made because of a step: what a page did, which a test can't see from the page alone.
+export type Call = { method: string; path: string; status: number };
 export type How = 'label' | 'placeholder' | 'name' | 'button' | 'link' | 'text';
 export type Step =
   | { do: 'open'; path: string }
   | { do: 'wait'; ms: number }
   | { do: 'waitText'; text: string }
   | { do: 'fill'; how: How; text: string; value: string; secret: boolean }
-  | { do: 'click'; how: How; text: string }
+  | { do: 'click'; how: How; text: string; calls?: Call[] }
   | { do: 'expectText'; text: string }
   | { do: 'expectUrl'; path: string };
 
-export type Command = { kind: 'step'; step: Step; url?: string } | { kind: 'save' | 'undo' | 'show' | 'quit'; arg: string };
+export type Command = { kind: 'step'; step: Step; url?: string } | { kind: 'save' | 'undo' | 'show' | 'look' | 'quit'; arg: string };
 
 const unquote = (text: string) => text.trim().replace(/^(["'])(.*)\1$/, '$2');
 const DURATION = /^(?:for\s+)?(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|seconds?)?$/i;
@@ -68,6 +68,7 @@ export function parseCommand(line: string, origin?: string): Command | undefined
     case 'save':
     case 'undo':
     case 'show':
+    case 'look':
     case 'quit':
     case 'exit':
       return { kind: verb.toLowerCase() === 'exit' ? 'quit' : (verb.toLowerCase() as 'save'), arg: unquote(rest) };
@@ -135,8 +136,8 @@ export async function perform(page: Page, step: Step, origin: string): Promise<S
   }
 }
 
-const q = (text: string) => JSON.stringify(text);
-const ENV = (text: string) => `FLOWS_${text.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+export const q = (text: string) => JSON.stringify(text);
+export const ENV = (text: string) => `FLOWS_${text.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
 
 const CODE: Record<How, (text: string) => string> = {
   label: (text) => `page.getByLabel(${q(text)})`,
@@ -147,10 +148,10 @@ const CODE: Record<How, (text: string) => string> = {
   text: (text) => `page.getByText(${q(text)}, { exact: true })`,
 };
 
-export function lineOf(step: Step): string {
+export function lineOf(step: Step, relative = false): string {
   switch (step.do) {
     case 'open':
-      return `await page.goto(base + ${q(step.path)});`;
+      return relative ? `await page.goto(${q(step.path)});` : `await page.goto(base + ${q(step.path)});`;
     case 'wait':
       return `await page.waitForTimeout(${step.ms});`;
     case 'waitText':
@@ -167,33 +168,5 @@ export function lineOf(step: Step): string {
 }
 
 export const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-
-// The steps as a Playwright Test file. It needs @playwright/test in the project; the app's address comes from
-// FLOWS_BASE_URL, else the one it was recorded on.
-export function specOf(name: string, steps: readonly Step[], origin: string): string {
-  const secrets = [...new Set(steps.flatMap((step) => (step.do === 'fill' && step.secret ? [ENV(step.text)] : [])))];
-  return [
-    `// Recorded by "flows agent". Run it: npx playwright test`,
-    ...(secrets.length === 0 ? [] : [`// Set before running: ${secrets.join(', ')} (passwords are never written to this file)`]),
-    `import { test, expect } from '@playwright/test';`,
-    ``,
-    `const base = process.env.FLOWS_BASE_URL ?? ${q(origin)};`,
-    ``,
-    `test(${q(name)}, async ({ page }) => {`,
-    ...steps.map((step) => `  ${lineOf(step)}`),
-    `});`,
-    ``,
-  ].join('\n');
-}
-
-// Writes <dir>/<name>.spec.ts, the project's regression suite.
-export function saveSpec(dir: string, name: string, steps: readonly Step[], origin: string): string {
-  const file = join(dir, `${slug(name)}.spec.ts`);
-  if (slug(name) === '') throw new FlowsError('give the flow a name: save <name>');
-  if (!steps.some((step) => step.do !== 'open')) throw new FlowsError('nothing to save yet: do something on the page first');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(file, specOf(name, steps, origin));
-  return file;
-}
 
 export const shown = (step: Step): string => (step.do === 'fill' && step.secret ? `fill ${step.text} with ****` : lineOf(step));

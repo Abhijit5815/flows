@@ -5,7 +5,6 @@
   "description": "A visitor opens the login page, submits the form and lands on the dashboard.",
   "category": "auth",
   "kind": "ui",
-  "origin": "source",
   "status": "verified",
   "confidence": 0.92,
   "enabled": true,

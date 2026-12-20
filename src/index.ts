@@ -4,5 +4,4 @@ export { refreshFlows, type EngineDeps } from './engine/engine.ts';
 export { exportFlows } from './engine/export.ts';
 export { loadFlows, type FlowSet } from './engine/store.ts';
 export { scanRepo } from './ingest/pipeline.ts';
-export { explore } from './live/explorer.ts';
 export { FlowSchema, type Flow } from './model/flow.ts';

@@ -113,6 +113,7 @@ function readClause(raw: string, page: Snapshot): Read {
   const lower = c.toLowerCase();
 
   if (/^(?:undo|scratch|never ?mind|forget|take back|cancel)\b(?: that| it| the last(?: one| step)?)?$/.test(lower)) return { command: 'undo', confident: true };
+  if (/^(?:look|what'?s on (?:the |this )?(?:page|screen)|what can i (?:do|click|press)(?: here)?|describe (?:the |this )?page)$/.test(lower)) return { command: 'look', confident: true };
   if (/^(?:show|list|read back)\b(?: me)?(?: the| what)?(?: steps?| recording| so far| we did)?$|^what (?:have|did) (?:we|i) (?:done|do)/.test(lower)) return { command: 'show', confident: true };
   if (/^(?:quit|exit|stop|close(?: the browser)?|i'?m done|that'?s (?:all|it))$/.test(lower)) return { command: 'quit', confident: true };
 

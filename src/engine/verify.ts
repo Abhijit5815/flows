@@ -1,6 +1,4 @@
 import { z } from 'zod';
-import type { Decider } from '../decider/decider.ts';
-import { GROUNDING, GROUNDING_LABELS, groundingInput } from '../decider/entailment.ts';
 import type { Lookup } from '../graph/lookup.ts';
 import type { Graph, GraphNode } from '../graph/schema.ts';
 import { FlowSchema, type Flow } from '../model/flow.ts';
@@ -13,18 +11,12 @@ import { isLogin } from './subflows.ts';
 type Step = Flow['steps'][number];
 type Evidence = Step['evidence'];
 
-// claims: every step, check, name and description the flow states; proven: those the graph backs. keep: a person
-// wrote these steps, so problems are reported and nothing is dropped (PLAN.md Phase 5: human edits are never
-// overwritten).
-export type Verified = { ok: true; flow: Flow; claims: number; proven: number; reasons: string[]; keep: boolean };
+// claims: every step, check, name and description the flow states; proven: those the graph backs.
+export type Verified = { ok: true; flow: Flow; claims: number; proven: number; reasons: string[] };
 export type Verification = Verified | { ok: false; id: string; name: string; reasons: string[] };
 
-// Per flow id: steps = a person wrote the steps; text = a person wrote the name and description (their own words,
-// not claims the graph has to back).
-export type Human = { steps: boolean; text: boolean };
-
 // backend: the project's API graphs, for the routes that answer a UI flow's calls.
-export type VerifyContext = { graph: Graph; nodes: Lookup; grounding: Decider; maxDepth: number; human?: ReadonlyMap<string, Human>; backend?: Backend };
+export type VerifyContext = { graph: Graph; nodes: Lookup; maxDepth: number; backend?: Backend };
 
 const UI_KINDS = new Set(['page', 'layout', 'component', 'form', 'action', 'link']);
 
@@ -53,10 +45,9 @@ function reachable(from: readonly GraphNode[], ctx: VerifyContext): Set<string> 
   return seen;
 }
 
-async function supported(evidence: string, claim: string, ctx: VerifyContext): Promise<{ ok: boolean; p: number }> {
-  const decision = await ctx.grounding.decide(GROUNDING, groundingInput(evidence, claim), GROUNDING_LABELS);
-  return { ok: decision.label === 'supported', p: decision.all_probs.supported ?? 0 };
-}
+// Every text Flows writes is built from the graph (describe.ts), so a claim equal to its template is proven by rule and
+// any other wording is not: nothing here judges free text. 
+const supported = (_evidence: string, _claim: string, _ctx: VerifyContext): { ok: boolean; p: number } => ({ ok: false, p: 0 });
 
 // Why a step's expected result is not what source says, or undefined when it is.
 function checkProblem(step: Step, cited: GraphNode[], flow: Flow, ctx: VerifyContext): string | undefined {
@@ -148,7 +139,7 @@ async function stepProblem(step: Step, flow: Flow, ctx: VerifyContext): Promise<
   // A subflow step a person made names the flow it runs; checkSubflows checks that flow.
   if (step.kind === 'subflow' && isRunClaim(step.claim)) return { nodes };
   if (step.claim !== claimOf(step.kind, nodes)) {
-    const grounded = await supported(premiseOf(step.kind, nodes), step.claim, ctx);
+    const grounded = supported(premiseOf(step.kind, nodes), step.claim, ctx);
     if (!grounded.ok) return { problem: `"${step.claim}" is not supported by its evidence (p=${grounded.p.toFixed(2)})`, nodes };
   }
   return { nodes };
@@ -162,8 +153,6 @@ async function verifyOne(input: unknown, ctx: VerifyContext): Promise<Verificati
   const flow = parsed.data;
   if ((flow.kind === 'ui') !== (ctx.graph.role === 'web')) return { ok: false, id, name, reasons: [`a ${flow.kind} flow is checked against the ${flow.kind === 'ui' ? 'web' : 'api'} graph, not the ${ctx.graph.role} graph`] };
 
-  const human = ctx.human?.get(flow.id);
-  const keep = human?.steps ?? false;
   const reasons: string[] = [];
   let claims = 0;
   let proven = 0;
@@ -172,12 +161,11 @@ async function verifyOne(input: unknown, ctx: VerifyContext): Promise<Verificati
     claims += step.check === null ? 1 : 2;
     const { problem, nodes } = await stepProblem(step, flow, ctx);
     if (problem !== undefined) {
-      reasons.push(keep ? `${step.id} is not backed by source: ${problem}` : `${step.id} dropped: ${problem}`);
-      if (keep) steps.push(step);
+      reasons.push(`${step.id} dropped: ${problem}`);
       continue;
     }
     proven += 1;
-    const say = (what: string, issue: string) => reasons.push(keep ? `${step.id} ${what} is not backed by source: ${issue}` : `${step.id} ${what} dropped: ${issue}`);
+    const say = (what: string, issue: string) => reasons.push(`${step.id} ${what} dropped: ${issue}`);
     // A call a backend route answers is checked against that route in the API graphs; everything else in its own graph.
     const answered = answeredBy(step, ctx);
     if (answered.problem !== undefined) say('backend route', answered.problem);
@@ -185,11 +173,11 @@ async function verifyOne(input: unknown, ctx: VerifyContext): Promise<Verificati
     const checkIssue = checkProblem(step, where, flow, here);
     if (checkIssue !== undefined) say('check', checkIssue);
     else if (step.check !== null) proven += 1;
-    // Errors and the body are kept only when source backs them (a person's own steps keep them, with the reason).
+    // Errors and the body are kept only when source backs them.
     const errors = (step.errors ?? []).filter((error) => {
       const issue = errorProblem(error, where, here);
       if (issue !== undefined) say('error', issue);
-      return issue === undefined || keep;
+      return issue === undefined;
     });
     const body = step.request?.body;
     const bodyIssue = body === undefined ? undefined : bodyProblem(body, where, here);
@@ -200,39 +188,36 @@ async function verifyOne(input: unknown, ctx: VerifyContext): Promise<Verificati
     const { errors: _, answered_by: link, action, ...rest } = step;
     steps.push({
       ...rest,
-      ...(rest.request === undefined || bodyIssue === undefined || keep ? {} : { request: { method: rest.request.method, path: rest.request.path } }),
-      check: checkIssue === undefined || keep ? step.check : null,
+      ...(rest.request === undefined || bodyIssue === undefined ? {} : { request: { method: rest.request.method, path: rest.request.path } }),
+      check: checkIssue === undefined ? step.check : null,
       ...(errors.length > 0 ? { errors } : {}),
-      ...(link !== undefined && (answered.problem === undefined || keep) ? { answered_by: link } : {}),
-      ...(action !== undefined && (actionIssue === undefined || keep) ? { action } : {}),
+      ...(link !== undefined && answered.problem === undefined ? { answered_by: link } : {}),
+      ...(action !== undefined && actionIssue === undefined ? { action } : {}),
     });
   }
-  // A person may build a flow from subflows alone; anything else needs a step of its own left.
-  if (!keep && !steps.some((step) => step.kind !== 'subflow')) return { ok: false, id, name, reasons: [...reasons, 'no step survived'] };
-  // Once a person wrote the steps, the name and description are part of their flow, not claims to prove.
-  if (human?.text || keep) return { ok: true, flow: { ...flow, steps }, claims, proven, reasons, keep };
-
+  // A flow made of subflows alone is fine; anything else needs a step of its own left.
+  if (!steps.some((step) => step.kind !== 'subflow')) return { ok: false, id, name, reasons: [...reasons, 'no step survived'] };
   // The name and description are claims too; the proven steps are their premise.
   const premise = steps.map((step) => `${step.claim}.`).join(' ');
   const template = flowName({ steps }, ctx.nodes);
   let kept: Flow = { ...flow, steps };
   claims += 1;
   // A journey is named from the pages it passes through, which its steps cite.
-  if (flow.name === template || flow.tags.includes(JOURNEY) || (await supported(premise, flow.name, ctx)).ok) proven += 1;
+  if (flow.name === template || flow.tags.includes(JOURNEY) || supported(premise, flow.name, ctx).ok) proven += 1;
   else {
     reasons.push(`name "${flow.name}" is not supported by the steps; using "${template ?? flow.id}"`);
     kept = { ...kept, name: template ?? flow.id };
   }
   if (flow.description !== undefined) {
     claims += 1;
-    if ((await supported(premise, flow.description, ctx)).ok) proven += 1;
+    if (supported(premise, flow.description, ctx).ok) proven += 1;
     else {
       reasons.push(`description "${flow.description}" is not supported by the steps; removed`);
       const { description: _, ...rest } = kept;
       kept = rest;
     }
   }
-  return { ok: true, flow: kept, claims, proven, reasons, keep };
+  return { ok: true, flow: kept, claims, proven, reasons };
 }
 
 // Subflow steps must point to a flow of the same kind that passed, outside any cycle, nesting at most maxDepth deep.
@@ -303,8 +288,8 @@ function checkSubflows(results: Verification[], ctx: VerifyContext): void {
       const why = problems.get(step);
       if (why === undefined) continue;
       result.proven -= 1;
-      result.reasons.push(result.keep ? `${step.id} is not backed by source: ${why}` : `${step.id} dropped: ${why}`);
-      if (!result.keep) result.flow = { ...result.flow, steps: result.flow.steps.filter((own) => own !== step) };
+      result.reasons.push(`${step.id} dropped: ${why}`);
+      result.flow = { ...result.flow, steps: result.flow.steps.filter((own) => own !== step) };
     }
   }
 }

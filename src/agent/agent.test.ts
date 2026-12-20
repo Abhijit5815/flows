@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { tempProject } from '../shared/testing/project.ts';
 import { browserSkip } from '../shared/testing/browser.ts';
-import { parseCommand, specOf } from './agent.ts';
-import { regressionDir, runAgent } from './session.ts';
+import { parseCommand } from './agent.ts';
+import { runAgent } from './session.ts';
+import { emit, regressionDir } from './suite.ts';
+import { STANDARD } from './dialect.ts';
 
 test('lines become commands', () => {
   assert.deepEqual(parseCommand('open /login', 'http://x.test')?.kind, 'step');
@@ -23,7 +25,7 @@ test('lines become commands', () => {
 });
 
 test('a password never reaches the test file', () => {
-  const spec = specOf('login', [{ do: 'open', path: '/' }, { do: 'fill', how: 'label', text: 'Password', value: 'hunter2', secret: true }], 'http://x.test');
+  const spec = emit('login', [{ do: 'open', path: '/' }, { do: 'fill', how: 'label', text: 'Password', value: 'hunter2', secret: true }], 'http://x.test', STANDARD, '/p/login.spec.ts').code;
   assert.ok(!spec.includes('hunter2'));
   assert.match(spec, /process\.env\.FLOWS_PASSWORD/);
 });

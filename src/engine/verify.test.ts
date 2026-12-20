@@ -4,16 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addRepo, DEFAULT_THRESHOLD } from '../config/project.ts';
-import type { Decider } from '../decider/decider.ts';
-import { EntailmentDecider } from '../decider/entailment.ts';
+import { addRepo } from '../config/project.ts';
 import { lookup } from '../graph/lookup.ts';
 import type { Graph } from '../graph/schema.ts';
 import { scanRepo } from '../ingest/pipeline.ts';
 import type { Flow } from '../model/flow.ts';
-import { liveModelsDir, liveSkip } from '../shared/testing/live.ts';
 import { tempProject } from '../shared/testing/project.ts';
-import { MemoryTraceSink } from '../trace/sink.ts';
 import { candidates } from './candidates.ts';
 import { judge } from './judge.ts';
 import { API_FAKES, UI_FAKES, type Fake, type Kit } from './planted.ts';
@@ -39,17 +35,6 @@ function fixture(app: string, role: 'web' | 'api'): Promise<Fixture> {
   return scanned.get(app) as Promise<Fixture>; // safe: set just above
 }
 
-// A grounding Decider that supports nothing, and counts how often it is asked.
-function refusing(): Decider & { asked: number } {
-  return {
-    asked: 0,
-    async decide() {
-      this.asked++;
-      return { label: 'unsupported', prob: 1, all_probs: { supported: 0, unsupported: 1 }, version: 'refusing' };
-    },
-  };
-}
-
 function kitFor(flows: readonly Flow[]): Kit {
   let n = 0;
   const flow = (name: string) => {
@@ -61,31 +46,29 @@ function kitFor(flows: readonly Flow[]): Kit {
 }
 
 // What the verifier, reachability and the judge make of these flows, by flow id (or "rejected" when nothing survived).
-async function outcomes(inputs: readonly unknown[], { graph }: Fixture, grounding: Decider) {
+async function outcomes(inputs: readonly unknown[], { graph }: Fixture) {
   const nodes = lookup(graph);
-  const context: VerifyContext = { graph, nodes, grounding, maxDepth: 3 };
+  const context: VerifyContext = { graph, nodes, maxDepth: 3 };
   const reach = reachability(graph, nodes);
   return (await verifyFlows(inputs, context)).map((result) => {
     if (!result.ok) return { status: 'rejected', reasons: result.reasons };
-    const { status, reasons } = judge({ claims: result.claims, proven: result.proven, unreachable: unreachableBecause(result.flow, reach), destructive: 'no', verdict: undefined, sourceOnlyWeight: 0.9 });
+    const { status, reasons } = judge({ claims: result.claims, proven: result.proven, unreachable: unreachableBecause(result.flow, reach), destructive: 'no', sourceOnlyWeight: 0.9 });
     return { status, reasons: [...result.reasons, ...reasons] };
   });
 }
 
 for (const [app, role] of [['express-basic', 'api'], ['next-basic', 'web']] as const) {
-  test(`${app}: every generated flow is verified, without asking the grounding model`, async () => {
+  test(`${app}: every generated flow is verified`, async () => {
     const found = await fixture(app, role);
-    const grounding = refusing();
-    const results = await outcomes(found.genuine, found, grounding);
+    const results = await outcomes(found.genuine, found);
     assert.deepEqual(results.filter((result) => result.status !== 'verified'), []);
-    assert.equal(grounding.asked, 0, 'template claims are proven by rule');
   });
 }
 
 // The negative cases are claims too: an error, a body field or a redirect source doesn't back is dropped, with why.
 test('errors, a request body and a redirect check stay only when source backs them', async () => {
   const verify = async (flow: Flow, { graph }: Fixture) => {
-    const [result] = await verifyFlows([flow], { graph, nodes: lookup(graph), grounding: refusing(), maxDepth: 3 });
+    const [result] = await verifyFlows([flow], { graph, nodes: lookup(graph), maxDepth: 3 });
     assert.ok(result.ok);
     return result;
   };
@@ -117,7 +100,7 @@ test('errors, a request body and a redirect check stay only when source backs th
 test('a heading a page does not always show is dropped from the check, and the real one stays', async () => {
   const web = await fixture('next-basic', 'web');
   const verify = async (flow: Flow) => {
-    const [result] = await verifyFlows([flow], { graph: web.graph, nodes: lookup(web.graph), grounding: refusing(), maxDepth: 3 });
+    const [result] = await verifyFlows([flow], { graph: web.graph, nodes: lookup(web.graph), maxDepth: 3 });
     assert.ok(result.ok);
     return result;
   };
@@ -131,12 +114,12 @@ test('a heading a page does not always show is dropped from the check, and the r
 });
 
 // PLAN.md Phase 4 exit: zero fabricated routes or steps pass the verifier.
-async function plant(fakes: readonly Fake[], found: Fixture, grounding: Decider, report: (line: string) => void): Promise<number> {
+async function plant(fakes: readonly Fake[], found: Fixture, report: (line: string) => void): Promise<number> {
   let passed = 0;
   for (const fake of fakes) {
     const kit = kitFor(found.genuine);
     const planted = fake.make(kit);
-    const results = (await outcomes([...found.genuine, ...kit.context, ...planted], found, grounding)).slice(found.genuine.length + kit.context.length);
+    const results = (await outcomes([...found.genuine, ...kit.context, ...planted], found)).slice(found.genuine.length + kit.context.length);
     for (const result of results) {
       if (result.status === 'verified') passed++;
       report(`${result.status === 'verified' ? 'PASSED' : result.status.padEnd(11)}  ${fake.name}: ${result.reasons[0] ?? ''}`);
@@ -147,23 +130,11 @@ async function plant(fakes: readonly Fake[], found: Fixture, grounding: Decider,
 
 const SUITES = [['express-basic', 'api', API_FAKES], ['next-basic', 'web', UI_FAKES]] as const;
 
-test('planted fakes: none passes the verifier (stand-in grounding model)', async (t) => {
+test('planted fakes: none passes the verifier', async (t) => {
   let planted = 0;
   let passed = 0;
   for (const [app, role, fakes] of SUITES) {
-    passed += await plant(fakes, await fixture(app, role), refusing(), (line) => t.diagnostic(line));
-    planted += fakes.length;
-  }
-  t.diagnostic(`${planted} planted, ${passed} passed`);
-  assert.equal(passed, 0);
-});
-
-test('live: planted fakes, none passes the verifier with the real entailment model', { skip: liveSkip }, async (t) => {
-  const grounding = new EntailmentDecider({ modelsDir: liveModelsDir, trace: new MemoryTraceSink(), threshold: DEFAULT_THRESHOLD });
-  let planted = 0;
-  let passed = 0;
-  for (const [app, role, fakes] of SUITES) {
-    passed += await plant(fakes, await fixture(app, role), grounding, (line) => t.diagnostic(line));
+    passed += await plant(fakes, await fixture(app, role), (line) => t.diagnostic(line));
     planted += fakes.length;
   }
   t.diagnostic(`${planted} planted, ${passed} passed`);
@@ -177,7 +148,7 @@ test('the reasons name what was wrong: the subflow cycle and the nesting cap', a
     assert.ok(fake);
     const kit = kitFor(found.genuine);
     const planted = fake.make(kit);
-    return (await outcomes([...found.genuine, ...kit.context, ...planted], found, refusing())).slice(found.genuine.length + kit.context.length).flatMap((result) => result.reasons);
+    return (await outcomes([...found.genuine, ...kit.context, ...planted], found)).slice(found.genuine.length + kit.context.length).flatMap((result) => result.reasons);
   };
   assert.ok((await reasons('two flows that run each other (a cycle)')).some((reason) => reason.includes('a cycle')));
   assert.ok((await reasons('subflows nested four deep')).some((reason) => reason.includes('nest 4 deep; the cap is 3')));

@@ -1,16 +1,14 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
 import type { Page } from 'playwright-core';
 import type { Project } from '../config/project.ts';
 import { launchBrowser, newContext } from '../live/browser.ts';
 import { sessionFile } from '../live/login.ts';
-import { parseCommand, perform, saveSpec, shown, type Step } from './agent.ts';
+import { parseCommand, perform, shown, type Call, type Step } from './agent.ts';
 import { accuracy, learn, loadLessons, record } from './learning.ts';
+import { saveFlow } from './suite.ts';
 import { interpret, type Snapshot } from './understand.ts';
-
-export const regressionDir = (project: Project): string => join(project.root, 'flows-regression');
 
 // What the page calls its fields and clickable things right now, so "the sine in button" can become "Sign in".
 const snapshotOf = (page: Page): Promise<Snapshot> =>
@@ -38,15 +36,26 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
   const origin = new URL(start).origin;
   const live = opts.input === undefined && process.stdin.isTTY === true; // a person at a keyboard, so there is a box to edit in
   const saved = opts.as === undefined ? undefined : sessionFile(project, opts.as);
-  const { browser, name } = await launchBrowser(project.config.explorer.browser, false);
+  const { browser, name } = await launchBrowser(project.config.browser, false);
   const context = await newContext(browser, saved !== undefined && existsSync(saved) ? saved : undefined);
   const page = await context.newPage();
   const steps: Step[] = [];
   const lessons = loadLessons(project);
 
+  // What the app asked of its own server because of a step, kept with the step: a test cannot see this from the page.
+  const calls: Call[] = [];
+  page.on('response', (response) => {
+    const request = response.request();
+    const url = new URL(response.url());
+    const type = request.resourceType();
+    if (url.origin === origin && (type === 'fetch' || type === 'xhr' || (type === 'document' && request.method() !== 'GET'))) calls.push({ method: request.method(), path: url.pathname, status: response.status() });
+  });
+
   const open = async (step: Step): Promise<boolean> => {
     try {
-      const done = await perform(page, step, origin);
+      calls.length = 0;
+      const performed = await perform(page, step, origin);
+      const done = performed.map((each) => (each.do === 'click' && calls.length > 0 ? { ...each, calls: [...calls] } : each));
       steps.push(...done);
       log(`  ok  ${done.map(shown).join('  then  ')}`);
       return true;
@@ -72,9 +81,14 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
         if (!(await open(command.step))) return 'failed';
       } else if (command.kind === 'show') steps.forEach((step, index) => log(`  ${index + 1}. ${shown(step)}`));
       else if (command.kind === 'undo') log(steps.pop() === undefined ? '  nothing to undo' : '  dropped the last step from the recording (the page is where it is)');
-      else if (command.kind === 'save') {
+      else if (command.kind === 'look') {
+        const here = await snapshotOf(page);
+        log(`  ${page.url()}\n  fields: ${here.fields.join(' | ') || 'none'}\n  buttons and links: ${here.clickables.join(' | ') || 'none'}`);
+      } else if (command.kind === 'save') {
         try {
-          log(`  saved ${saveSpec(regressionDir(project), command.arg, steps, origin)}`);
+          const saved = saveFlow(project, command.arg, steps, origin);
+          log(saved.spec === undefined ? '  not saved as a test' : `  saved ${saved.spec}`);
+          for (const line of saved.lines) log(line);
         } catch (error) {
           log(`  ${error instanceof Error ? error.message : String(error)}`);
           return 'failed';

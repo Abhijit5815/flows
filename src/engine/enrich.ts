@@ -1,7 +1,5 @@
 import type { Lookup } from '../graph/lookup.ts';
 import type { GraphNode } from '../graph/schema.ts';
-import type { Live } from '../live/crosscheck.ts';
-import { routeRegex } from '../live/paths.ts';
 import type { Flow } from '../model/flow.ts';
 import type { Backend } from './backend.ts';
 import { LOGIN_CLAIM } from './describe.ts';
@@ -10,7 +8,7 @@ type Step = Flow['steps'][number];
 
 // What a test needs to run a flow, added after the flows are built, at every scan, from the graph and the live runs
 // (it is read from source, not claimed, so nothing here is verified or kept from an earlier scan):
-// - a step's path parameters, with their type, and an example value a live run used;
+// - a step's path parameters, with their type,;
 // - a Log-in step's session: how a request carries it, and where the login response puts the token.
 
 // The parameters of a path in either syntax: /orders/:orderId, /products/[id], /docs/[...slug], /files/*.
@@ -22,18 +20,8 @@ const asRoute = (path: string) => path.replace(/\[\[?\.\.\.\w+\]\]?/g, '*').repl
 
 const evidenced = (step: Step, nodes: Lookup): GraphNode[] => step.evidence.flatMap((item) => (item.type === 'code' ? (nodes.node(item.node_id) ?? []) : []));
 
-export function enrich(flows: readonly Flow[], nodes: Lookup, backend: Backend | undefined, live: Live | undefined): Flow[] {
+export function enrich(flows: readonly Flow[], nodes: Lookup, backend: Backend | undefined): Flow[] {
   const byId = new Map(flows.map((flow) => [flow.id, flow]));
-  // Concrete paths a live run requested or opened, to read example values from.
-  const requested = live?.runs.flatMap((run) => run.requests.flatMap((request) => {
-    try {
-      return [{ method: request.method, path: new URL(request.url).pathname }];
-    } catch {
-      return [];
-    }
-  })) ?? [];
-  const opened = live?.runs.flatMap((run) => run.states.map((state) => state.path)) ?? [];
-
   // The route an API step calls: its own (an API flow) or the backend's that answers it (a UI flow).
   const routeOf = (step: Step): { route: GraphNode; graph: Lookup } | undefined => {
     const own = evidenced(step, nodes).find((node) => node.kind === 'route');
@@ -51,10 +39,7 @@ export function enrich(flows: readonly Flow[], nodes: Lookup, backend: Backend |
     if (names.length === 0) return undefined;
     const found = step.kind === 'api' ? routeOf(step) : undefined;
     const numeric = found === undefined ? [] : found.graph.out(found.route.id, 'handled-by').flatMap((handler) => (handler.kind === 'handler' ? (handler.attrs.numeric ?? []) : []));
-    const pattern = routeRegex(asRoute(path));
-    const seen = (step.kind === 'api' ? requested.filter((request) => request.method === step.request?.method).map((request) => request.path) : opened).find((each) => pattern.test(each));
-    const values = seen === undefined ? [] : (pattern.exec(seen)?.slice(1) ?? []);
-    return names.map((name, i) => ({ name, type: numeric.includes(name) ? ('number' as const) : ('string' as const), ...(values[i] === undefined ? {} : { example: decodeURIComponent(values[i]) }) }));
+    return names.map((name) => ({ name, type: numeric.includes(name) ? ('number' as const) : ('string' as const) }));
   };
 
   // A Log-in step's session: how its guards read it, and where its login flow's response puts the token.

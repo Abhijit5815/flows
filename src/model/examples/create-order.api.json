@@ -5,7 +5,6 @@
   "description": "An authenticated client creates an order, then fetches it by id.",
   "category": "create-edit",
   "kind": "api",
-  "origin": "source",
   "status": "verified",
   "confidence": 0.88,
   "enabled": true,

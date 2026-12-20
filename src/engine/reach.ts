@@ -30,8 +30,8 @@ export function reachability(graph: Graph, nodes: Lookup): Reach {
 
 // Walks a flow's steps the way a user goes through them and returns why a step can't be reached, or where the
 // flow ends up. Each step must be reachable from the current starting point: the flow's first page or route, or,
-// after a step that runs another flow, where that flow ended. A flow a person wrote may also go to a new page or
-// route on its own (a person can type a URL); a generated one may not, since nothing in the graph links two pages.
+// after a step that runs another flow, where that flow ended. A flow may not jump to another page or route on its own,
+// since nothing in the graph links two pages.
 function walk(flow: Flow, reach: Reach, flows: ReadonlyMap<string, Flow>, ownSegments: boolean, seen: ReadonlySet<string>): { problem?: string; end?: string } {
   let entry: string | undefined;
   for (const step of flow.steps) {
@@ -53,8 +53,8 @@ function walk(flow: Flow, reach: Reach, flows: ReadonlyMap<string, Flow>, ownSeg
 
 // A flow must start at an entry point, and everything its own steps cite must be reachable from there. A subflow
 // step is reached through its target's own entry, and a node the graph doesn't have is the verifier's to report.
-// flows: the repo's flows by id; human: a person wrote the steps (see walk).
-export function unreachableBecause(flow: Flow, reach: Reach, flows: ReadonlyMap<string, Flow> = new Map(), human = false): string | undefined {
+// flows: the repo's flows by id.
+export function unreachableBecause(flow: Flow, reach: Reach, flows: ReadonlyMap<string, Flow> = new Map()): string | undefined {
   if (flow.steps.every((step) => step.kind === 'subflow')) return undefined; // made of subflows, each reached on its own
-  return walk(flow, reach, flows, human, new Set([flow.id])).problem;
+  return walk(flow, reach, flows, false, new Set([flow.id])).problem;
 }

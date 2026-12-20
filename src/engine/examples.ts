@@ -43,7 +43,7 @@ export function exampleValue(field: Field, prefix = ''): unknown {
   // min(SOME_CONSTANT) is a length Flows could not read: a generous 40 is more likely to pass than 1.
   const unreadable = field.rules.some((r) => /^min\([A-Za-z_]/.test(r)) ? 40 : 1;
   const length = Math.max(Number.isFinite(arg('min')) ? arg('min') : unreadable, Number.isFinite(arg('length')) ? arg('length') : 1);
-  // Plain text is marked (explorer.test_prefix), so what a test creates from this example can be told from real data. A
+  // Plain text is marked (the test prefix), so what a test creates from this example can be told from real data. A
   // password stays unmarked: it only has to satisfy the rules.
   const base = /pass/i.test(field.name) ? 'Passw0rd!' : `${prefix}${/name/i.test(field.name) ? 'User' : 'test'}`;
   const text = base.length >= length ? base : base + 'x'.repeat(length - base.length);

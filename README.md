@@ -5,14 +5,14 @@ automated Playwright tests. Two ways in:
 
 - **Scan** your repo: Flows reads the source (it never runs your code) and lists every flow, each step with the code
   behind it.
-- **Tell it**: open the running app and say what to do, in your own words, typed or spoken. When the flow looks
+- **Tell it**: open the running app and say what to do in your own words: typed, or spoken to Claude (below). When the flow looks
   reusable, say "save it as checkout" and it becomes a regression test.
 
 Supported for scanning: Next.js 14–16 (App Router) for the web app; Express 4/5 (including routing-controllers),
 NestJS, and a Next.js app's own `app/**/route.ts` for the API (register that folder as an API too).
 
 Flows needs Node.js 24.12 or newer and an installed Chrome, Edge or Playwright Chromium. It downloads nothing and
-calls no AI service.
+calls no AI service itself; when you talk to it through Claude, Claude is the one that listens and plans.
 
 ```bash
 git clone https://github.com/Abhijit5815/flows.git && cd flows
@@ -57,7 +57,7 @@ click Sign in; ...            <- shown in the box; fix it if it is wrong, clear 
 
 - It understands how people talk (fillers, run-ons, "dot com", mis-hearings like "sine in") and does what you said in a
   visible browser. Anything it did not understand, you write as a command (`click Sign in`, `fill Email with a@b.c`,
-  `expect Welcome back`) and it remembers that phrase. Corrections stay on your machine, in Flows' cache.
+  `expect Welcome back`) and it remembers that phrase. Corrections stay on your machine, per project.
 - Once it has been right 20 times running it suggests `--auto`, which runs what it is sure of and still asks about
   the rest.
 - Each step that works is recorded, with the requests the app made when a button was pressed. `save <name>` writes
@@ -66,8 +66,8 @@ click Sign in; ...            <- shown in the box; fix it if it is wrong, clear 
   `.spec.ts`, its test folder, relative `goto`s, `test.describe`, and its page-object methods and helpers wherever one
   does what the recorded steps did. If `@playwright/test` is installed it is run once, and a test that fails is not
   kept. Passwords are never written to it: the test reads `FLOWS_<FIELD>`.
-- `look` lists the page's fields and buttons, so you (or an assistant such as Claude Code, which can turn "add the
-  lamp to the cart" into commands and send them one by one) can plan the next step. Flows itself plans nothing.
+- `look` lists the page's headings, fields and buttons, so you (or Claude, below) can plan the next step. Flows itself
+  plans nothing.
 - It keeps improving on the project it is pointed at. Per project it remembers your corrected phrases and where each
   link you clicked led ("go to explore ideas" then works from any page). When the code has moved since the last session
   it says so and points at `flows heal`. Everything is learned by rules from what you did, not by a model, and kept on

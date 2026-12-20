@@ -13,7 +13,7 @@ import type { Flow } from '../model/flow.ts';
 import { NO_ROUTE } from '../model/tags.ts';
 import { tempProject } from '../shared/testing/project.ts';
 import { backendOf, linkCalls } from './backend.ts';
-import { buildFlows, type HumanInput } from './engine.ts';
+import { buildFlows } from './engine.ts';
 import { verifyFlows } from './verify.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -30,12 +30,11 @@ async function graphOf(path: string, role: 'web' | 'api'): Promise<Graph> {
 }
 
 const deps = () => ({ categories: categories(project.config), config: project.config.engine });
-const none: HumanInput = { edits: { schema_version: 0, overrides: {}, added: [] } };
 const calls = (flow: Flow) => flow.steps.filter((step) => step.kind === 'api');
 
 test("the quickstart: every call is answered by its route, with the route's check, errors and body", async () => {
   const [web, api] = [await graphOf('examples/quickstart/web', 'web'), await graphOf('examples/quickstart/api', 'api')];
-  const set = await buildFlows(web, none, deps(), [api]);
+  const set = await buildFlows(web, deps(), [api]);
   assert.ok(set.flows.every((flow) => !flow.tags.includes(NO_ROUTE)));
   const steps = set.flows.flatMap(calls);
   assert.equal(steps.length, 9);
@@ -48,12 +47,12 @@ test("the quickstart: every call is answered by its route, with the route's chec
 
 test('the fixtures: calls no route answers are tagged and say why; nothing is borrowed for them', async () => {
   const [web, api] = [await graphOf('fixtures/apps/next-basic', 'web'), await graphOf('fixtures/apps/express-basic', 'api')];
-  const set = await buildFlows(web, none, deps(), [api]);
+  const set = await buildFlows(web, deps(), [api]);
   const login = set.flows.find((flow) => flow.id === 'ui-082b51bb');
   assert.ok(login !== undefined && login.tags.includes(NO_ROUTE));
   assert.ok(set.reasons['ui-082b51bb'].includes('s3 POST /api/auth/login: no route of the API repos answers it'));
   assert.deepEqual(calls(login).map((step) => [step.answered_by, step.check]), [[undefined, null]]);
-  const alone = await buildFlows(web, none, deps());
+  const alone = await buildFlows(web, deps());
   assert.ok(alone.flows.every((flow) => !flow.tags.includes(NO_ROUTE)), 'with no API repo there is nothing to compare');
 });
 
@@ -61,7 +60,7 @@ test('a link to the wrong route, or a borrowed error the route never sends, is d
   const [web, api] = [await graphOf('examples/quickstart/web', 'web'), await graphOf('examples/quickstart/api', 'api')];
   const backend = backendOf([api]);
   assert.ok(backend);
-  const set = await buildFlows(web, none, deps(), [api]);
+  const set = await buildFlows(web, deps(), [api]);
   const cart = structuredClone(set.flows.find((flow) => calls(flow).some((step) => step.request?.path === '/api/v1/cart/items')) as Flow);
   const call = calls(linkCalls(cart, backend))[0];
   const first = call.errors?.[0];

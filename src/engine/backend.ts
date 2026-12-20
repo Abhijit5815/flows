@@ -1,6 +1,6 @@
 import { lookup, type Lookup } from '../graph/lookup.ts';
 import type { Graph, GraphNode } from '../graph/schema.ts';
-import { callMatches } from './match.ts';
+import { routeRegex } from './paths.ts';
 import type { Flow } from '../model/flow.ts';
 import { flowId, routeStep } from './candidates.ts';
 import { evidenceOf } from './describe.ts';
@@ -43,3 +43,7 @@ export function linkCalls(flow: Flow, backend: Backend): Flow {
     }),
   };
 }
+
+// The source call a request is, by method and path pattern; a full URL or an unreadable path never matches.
+const callMatches = (source: { method: string; path: string }, call: { method: string; path: string }): boolean =>
+  (source.method === call.method || source.method === 'ALL') && source.path.startsWith('/') && routeRegex(source.path).test(call.path);

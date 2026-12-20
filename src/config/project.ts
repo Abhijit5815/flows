@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import { CategorySchema, DEFAULT_CATEGORIES, FALLBACK_CATEGORY_ID, type Category } from '../model/category.ts';
+import { CategorySchema, DEFAULT_CATEGORIES, type Category } from '../model/category.ts';
 import { ConfigError } from '../shared/errors.ts';
 import { sha256 } from '../shared/hash.ts';
 import { writeJsonAtomic } from '../shared/json-file.ts';
@@ -30,7 +30,7 @@ export const ProjectConfigSchema = z.object({
   // The flow engine's judge: the confidence of a flow whose claims are all proven from source, and how deep subflows may nest.
   engine: z.object({ source_only_weight: z.number().min(0).max(1).default(0.9), max_subflow_depth: z.int().min(1).default(3) }).prefault({}),
   // Which installed browser the agent drives: a Playwright channel or a path. By default Chrome, then Edge, then Playwright's Chromium.
-  explorer: z.object({ browser: z.string().min(1).optional() }).prefault({}),
+  browser: z.string().min(1).optional(), // the browser to drive, when Flows cannot find one itself
   storage_dir: z.string().min(1).optional(),
   categories: z.array(CategorySchema).min(1).optional(),
 });
@@ -38,7 +38,6 @@ export const ProjectConfigSchema = z.object({
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
 export type Role = z.infer<typeof RoleSchema>;
 export type Repo = ProjectConfig['repos'][number];
-export type ExplorerConfig = ProjectConfig['explorer'];
 
 // `raw` is the file as written, so saving keeps only what the user set; defaults stay in the schema.
 export type Project = { root: string; config: ProjectConfig; raw: Record<string, unknown> };
@@ -85,38 +84,6 @@ export function addRepo(project: Project, path: string, role: string): Project {
   return updated;
 }
 
-// The registered repo at `path`; the role is needed only when the folder is registered under both roles.
-export function findRepo(project: Project, path: string, role?: string): Repo {
-  const target = repoPath(project, path);
-  const found = project.config.repos.filter((repo) => repo.path === target && (role === undefined || repo.role === role));
-  if (found.length === 1) return found[0];
-  throw new ConfigError(found.length === 0 ? `${path} is not registered${role === undefined ? '' : ` as ${role}`}` : `${path} is registered as both web and api; give the role`);
-}
-
-// Pins a repo's framework (the caller checks the name against the adapters), or clears the pin with undefined.
-export function setFramework(project: Project, target: Repo, framework: string | undefined): Project {
-  const repos = project.config.repos.map(({ framework: current, ...repo }) => {
-    const pinned = repo.path === target.path && repo.role === target.role ? framework : current;
-    return pinned === undefined ? repo : { ...repo, framework: pinned };
-  });
-  const updated = validate(project.root, { ...project.raw, repos });
-  write(updated);
-  return updated;
-}
-
-// The project's categories, as edited on the review page. The fallback category must stay, as it was: flows go
-// there when nothing decides.
-export function setCategories(project: Project, list: readonly Category[]): Project {
-  const fallback = DEFAULT_CATEGORIES.find((category) => category.id === FALLBACK_CATEGORY_ID);
-  const kept = list.find((category) => category.id === FALLBACK_CATEGORY_ID);
-  if (kept === undefined || kept.name !== fallback?.name || kept.color !== fallback.color || kept.editable) throw new ConfigError(`the "${FALLBACK_CATEGORY_ID}" category can't be removed or edited`);
-  if (new Set(list.map((category) => category.id)).size !== list.length) throw new ConfigError('category ids must be unique');
-  const updated = validate(project.root, { ...project.raw, categories: list });
-  write(updated);
-  return updated;
-}
-
-// The project's LLM, as chosen on the review page.
 // Where Flows keeps its cache when no project says otherwise: FLOWS_HOME, then the per-user cache folder.
 export const defaultStorageDir = (): string => process.env.FLOWS_HOME ?? join(homedir(), '.cache', 'flows');
 

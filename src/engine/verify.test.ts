@@ -52,7 +52,7 @@ async function outcomes(inputs: readonly unknown[], { graph }: Fixture) {
   const reach = reachability(graph, nodes);
   return (await verifyFlows(inputs, context)).map((result) => {
     if (!result.ok) return { status: 'rejected', reasons: result.reasons };
-    const { status, reasons } = judge({ claims: result.claims, proven: result.proven, unreachable: unreachableBecause(result.flow, reach), destructive: 'no', verdict: undefined, sourceOnlyWeight: 0.9 });
+    const { status, reasons } = judge({ claims: result.claims, proven: result.proven, unreachable: unreachableBecause(result.flow, reach), destructive: 'no', sourceOnlyWeight: 0.9 });
     return { status, reasons: [...result.reasons, ...reasons] };
   });
 }

@@ -7,15 +7,16 @@ description: Find the user (UI) and API flows of this app from its source with t
 
 If `flows` isn't on the PATH, run it as `node <flows checkout>/src/cli/main.ts`.
 
-1. Once: `flows init`, then `flows repo add <folder> --role web|api` for each app folder.
+1. `flows scan` sets the project up itself (it finds the apps in the folder); `flows repo add <folder> --role web|api` only to point at another.
 2. `flows scan` finds the flows from source; `flows show flows` lists them, each step with the code behind it;
    `flows ui` shows them and the saved tests on a page.
 3. To record a flow by what the user says: run `flows agent <url>` (optionally `--as <login>` after
    `flows login <url> --as <login>`), turn what the user says into its commands one per line
    (`open /login`, `fill Email with a@b.c`, `click Sign in`, `wait 2`, `wait for Welcome`, `expect Welcome back`,
-   `save <name>`, `undo`, `quit`) and read its replies. A line that fails is not recorded, so say so and ask.
-   `save <name>` writes `flows-regression/<name>.spec.ts`. Never put a password in a command: the saved test reads it
+   `look` (lists the page's fields and buttons: use it to plan), `save <name>`, `undo`, `quit`) and read its replies. A line that fails is not recorded, so say so and ask.
+   `save <name>` writes the test in the project's own Playwright style, reusing its page objects. Never put a password in a command: the saved test reads it
    from `FLOWS_<FIELD>`.
+   `flows gaps` says which found flows no saved flow covers: record those next.
 4. `flows export --format plan` writes the flows as a test plan Playwright's planner and generator read.
 
 The agent is not read-only. Do not point it at a site the user has not named, and tell the user before an action that

@@ -21,7 +21,7 @@ export const FileFactsSchema = z.object({
 });
 
 export type FileFacts = z.infer<typeof FileFactsSchema>;
-export type Fact = FileFacts['facts'][number];
+
 
 const LANGUAGES: Record<string, Lang> = {
   '.ts': Lang.TypeScript,
@@ -40,7 +40,7 @@ const LANGUAGES: Record<string, Lang> = {
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(__tests__|__mocks__)\/|^(tests?|e2e|cypress|playwright)\//;
 export const isSource = (path: string): boolean => extname(path) in LANGUAGES && !path.endsWith('.d.ts') && !TEST_FILE.test(path);
 
-export const languageOf = (path: string): Lang | undefined => LANGUAGES[extname(path)];
+
 
 // Every match of every rule in one file. The parser recovers from syntax errors, so a broken file still yields
 // what it can, and the error count goes to the coverage report.

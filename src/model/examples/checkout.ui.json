@@ -4,7 +4,6 @@
   "name": "Pay for the items in the cart",
   "category": "uncategorized",
   "kind": "ui",
-  "origin": "source",
   "status": "unverified",
   "confidence": 0.41,
   "enabled": false,

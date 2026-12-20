@@ -24,7 +24,7 @@ test('the flows become a Playwright planner plan', () => {
   assert.match(plan, /Click "Sign in" using role=button\[name="Sign in"\] \(from code, unchecked\)/);
   assert.match(plan, /error case: invalid input shows "Wrong email or password\."/);
   assert.match(plan, /Precondition: Log in first; the scenario "User can sign in" shows how/);
-  assert.match(plan, /Send POST \/api\/orders with the JSON body \{"qty":1\} \(not seen on the live app\)/);
+  assert.match(plan, /Send POST \/api\/orders with the JSON body \{"qty":1\}/);
   assert.match(plan, /expect: status 201; body has data/);
   assert.match(plan, /also required, and Flows could not read the allowed values for: currency/);
   assert.match(plan, /error case: the body breaks schema gives 400/);

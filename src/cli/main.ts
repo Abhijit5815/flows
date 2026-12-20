@@ -7,10 +7,13 @@ import { refreshFlows, type EngineDeps } from '../engine/engine.ts';
 import { exportFlows } from '../engine/export.ts';
 import { loadFlows, type FlowSet } from '../engine/store.ts';
 import { stepDetails, stepLine } from '../engine/views.ts';
-import { NO_ROUTE, STALE } from '../model/tags.ts';
+import { NO_ROUTE } from '../model/tags.ts';
 import type { Graph } from '../graph/schema.ts';
 import { loadGraph } from '../graph/store.ts';
 import { scanRepo } from '../ingest/pipeline.ts';
+import { openProject } from '../config/auto.ts';
+import { loadRecorded } from '../agent/suite.ts';
+import { gapsOf } from '../engine/gaps.ts';
 import { loginByHand, sessionFile } from '../live/login.ts';
 import { planOf } from '../engine/plan.ts';
 import { runAgent } from '../agent/session.ts';
@@ -25,6 +28,8 @@ const USAGE = `usage: flows <command> [--project <dir>]
   show flows [--json]                      the flows found, each step with the code behind it
   agent <url> [--as <name>] [--auto]       open the app and tell it what to do, in your own words (typed or
                                            spoken); "save <name>" adds it to the regression suite as a Playwright test
+  gaps                                     which found flows your saved flows cover, which they don't, and where they go
+                                           that the code doesn't know
   login <url> --as <name>                  log in by hand once; the agent and its tests reuse the session
   export [--format plan] [--out <file>]    the flows as JSON, or as a Playwright test plan
   ui [--port <n>]                          the flows on a local page`;
@@ -99,7 +104,7 @@ function flowSummary(set: FlowSet): string {
 
 // Commands that work on the repos say so when there are none, rather than doing nothing.
 function withRepos(project: Project): Project {
-  if (project.config.repos.length === 0) throw new FlowsError('no repos registered yet; run "flows repo add <path> --role web|api" first');
+  if (project.config.repos.length === 0) throw new FlowsError('no supported framework found here (Next.js, Express, NestJS); point at a folder with "flows repo add <path> --role web|api"');
   return project;
 }
 
@@ -134,7 +139,6 @@ async function scanAll(project: Project): Promise<void> {
     for (const line of sinceLines(set)) console.log(line);
     for (const flow of set.flows.filter((candidate) => candidate.tags.includes(NO_ROUTE))) console.log(`  no backend route: ${flow.id}  ${flow.name}: ${(set.reasons[flow.id] ?? []).filter((reason) => reason.endsWith('no route of the API repos answers it')).join('; ')}`);
     for (const note of set.notes) console.log(`    ${note}`);
-    for (const flow of set.flows.filter((candidate) => candidate.tags.includes(STALE))) console.log(`  stale: ${flow.id}  ${flow.name}: ${(set.reasons[flow.id] ?? []).filter((reason) => reason.startsWith('stale')).join('; ')}`);
     for (const flow of set.gone) console.log(`  gone: ${flow.id}  ${flow.name}: ${flow.reason}`);
   }
 }
@@ -214,6 +218,13 @@ function show(project: Project, what: string): void {
   }
 }
 
+// The project here, made on the spot (and told so) when there is none yet.
+function setUp(): Project {
+  const { project, added } = openProject(root);
+  if (added.length > 0) console.log(`no .flows/config.json here, so I made one and registered:\n${added.map((line) => `  ${line}`).join('\n')}`);
+  return project;
+}
+
 async function run(): Promise<void> {
   const [command, sub, ...rest] = positionals;
   switch (`${command ?? ''} ${command === 'repo' || command === 'models' || command === 'stack' ? (sub ?? '') : ''}`.trim()) {
@@ -233,12 +244,23 @@ async function run(): Promise<void> {
       for (const repo of loadProject(root).config.repos) console.log(`${repo.role}  ${repo.path}`);
       return;
     case 'scan':
-      return await scanAll(withRepos(loadProject(root)));
+      return await scanAll(withRepos(setUp()));
     case 'show':
       if (!sub) throw new FlowsError('usage: flows show <kind> [--json], e.g. flows show routes');
-      return show(withRepos(loadProject(root)), sub);
+      return show(withRepos(setUp()), sub);
+    case 'gaps': {
+      const project = withRepos(setUp());
+      const sets = project.config.repos.map((repo) => loadFlows(project, repo));
+      if (sets.some((set) => set === undefined)) throw new FlowsError('some repos have no flows yet; run "flows scan"');
+      const recorded = loadRecorded(project);
+      const gaps = gapsOf(sets.flatMap((set) => set?.flows ?? []), recorded);
+      console.log(`${gaps.covered.length} of ${gaps.covered.length + gaps.uncovered.length} flows are covered by ${recorded.length} saved flow(s)`);
+      for (const flow of gaps.uncovered) console.log(`  not covered  ${flow.id}  ${flow.name}${flow.destructive === 'no' ? '' : '  (changes data: held for review)'}`);
+      for (const { page, by } of gaps.unknown) console.log(`  not in the code  ${page}  (saved flow "${by}"): the code changed, was not scanned, or the page is new`);
+      return;
+    }
     case 'export': {
-      const project = withRepos(loadProject(root));
+      const project = withRepos(setUp());
       const sets = project.config.repos.map((repo) => loadFlows(project, repo));
       if (sets.some((set) => set === undefined)) throw new FlowsError('some repos have no flows yet; run "flows scan"');
       const exported = exportFlows(sets.flatMap((set) => set ?? []), categories(project.config), values.changed, values['base-url']);
@@ -268,12 +290,12 @@ async function run(): Promise<void> {
     }
     case 'agent':
       if (!sub) throw new FlowsError('usage: flows agent <url> [--as <name>] [--auto]');
-      return await runAgent(loadProject(root), sub, { as: loginName(), auto: values.auto });
+      return await runAgent(setUp(), sub, { as: loginName(), auto: values.auto });
     case 'login': {
       const name = loginName();
       if (!sub || name === undefined) throw new FlowsError('usage: flows login <url> --as <name>');
       const project = loadProject(root);
-      await loginByHand(sub, sessionFile(project, name), project.config.explorer, async () => {
+      await loginByHand(sub, sessionFile(project, name), project.config.browser, async () => {
         console.log('Log in in the browser window, then press Enter here.');
         await new Promise<void>((done) => process.stdin.once('data', () => done()));
         process.stdin.pause();
@@ -284,7 +306,7 @@ async function run(): Promise<void> {
     case 'ui': {
       const port = values.port === undefined ? 0 : Number(values.port);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new FlowsError(`--port must be a port number, not "${values.port}"`);
-      const ui = await startUi(loadProject(root), port);
+      const ui = await startUi(setUp(), port);
       console.log(`${ui.url}  (Ctrl-C stops it)`);
       openBrowser(ui.url);
       return;

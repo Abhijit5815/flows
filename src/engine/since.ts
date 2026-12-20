@@ -77,7 +77,7 @@ export function sinceScan(set: FlowSet, previous: FlowSet | undefined, git: GitS
       if (old === undefined) changes[flow.id] = 'new';
       else if (old !== prints[flow.id] && changes[flow.id] !== 'new') changes[flow.id] = 'changed';
     }
-    const goneFlows = (previous?.flows ?? []).filter((flow) => flow.origin !== 'observed' && prints[flow.id] === undefined);
+    const goneFlows = (previous?.flows ?? []).filter((flow) => prints[flow.id] === undefined);
     const addedFlows = set.flows.filter((flow) => baseline[flow.id] === undefined);
     for (const [id, old] of renames(goneFlows, addedFlows)) {
       changes[id] = 'changed';

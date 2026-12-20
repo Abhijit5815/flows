@@ -54,64 +54,15 @@ import { JsonlTraceSink, MemoryTraceSink, readTrace, RUN, traceFile } from '../t
 import { startUi } from '../ui/server.ts';
 
 const USAGE = `usage: flows <command> [--project <dir>]
-  setup                                    download the models ahead of time (checksummed) and look for a browser
-  init [--name <name>]                     create .flows/config.json; on a terminal, asks which LLM and which repos
-  repo add <path> --role web|api           register a repo folder under a role
-  repo list
-  stack                                    the framework found for each repo, and why
-  stack set <path> <framework|auto> [--role web|api]   pin a repo's framework, or go back to detection
-  scan                                     build each repo's graph (files are parsed again only when they change),
-                                           then its flows
-  show <kind> [--json]                     what the last scan found: routes, pages, handlers, guards, ... missed,
-                                           or flows, rejected (with reasons) and unreachable (code no entry reaches),
-                                           or crosscheck (what the live runs confirmed, missed and added)
-  ui [--port <n>]                          the review page: the flows on a canvas with their evidence (a local web
-                                           page; Ctrl-C stops it)
-  review <flow-id> correct|wrong|never [--comment <text>] [--repo <path>]   a reviewer's verdict (never: don't
-                                           suggest it again), kept in the repo's rules; the next scan applies it
-                                           (--repo when two repos have that id)
-  runs [--writes] [--drop <origin>]        list the live runs, what the runs that wrote changed, or drop one origin's runs
-  cleanup [--yes]                          run explorer.cleanup with the list of what Flows wrote (Flows deletes nothing itself)
-  export --format plan --out specs/plan.md  the flows as the Markdown test plan Playwright's planner and generator agents read
-  verify-locators <url> [--as <name>]      open each page the flows act on (read-only) and check every exported selector finds one element
-  explore <url> [--as <name>] [--headed]   explore the live app read-only (writes never reach it), then cross-check
-           [--allow-writes [--allow-destructive]]  on a test host only (localhost, *.test, explorer.test_hosts): let writes through,
-                                           and run explorer.reset before and after
-                                           its flows with source; --as signs in with the saved session of
-                                           "flows login" or the env credentials in explorer.logins.<name>
-  run <url> [--as <name>] [--allow-writes] [--out file]
-                                           run the API flows against the app as pass/fail cases; exit 1 on a failure.
-                                           Writes only with --allow-writes, and only on a test host
-  agent <url> [--as <name>] [--auto]                open the app in a visible browser and do what you tell it, line by line (open, wait,
-                                           fill, click, expect); "save <name>" writes the steps to flows-regression/ as a
-                                           Playwright test. Not read-only: it does what you say
-  login <url> --as <name>                  log in by hand in a browser window; the session is kept, locally, for
-                                           "flows explore --as <name>"
-  inspect [<url>] [--as <name>] [--flow <id>]   use the app by hand in a browser window (the inspector: nothing is
-                                           blocked, what you do is recorded and cross-checked); point at anything
-                                           to see what source knows; --flow walks one flow, ticking its steps
-  export [--out <file>] [--changed]        the reviewed flows as JSON for a test tool: every enabled flow in an
-                                           enabled category, with the subflows they use; --changed: only those the
-                                           last scan found new or changed
-  qa [--changed]                           an AI reviews each flow as a QA engineer would (specific results? end to end?);
-                                           --changed: only the flows new or changed since the last scan. Advice only.
-  jobs [--json]                            with "llm": {"provider": "assistant"}: the AI jobs waiting for your
-                                           coding assistant (names, descriptions, unknown categories, rule drafts)
-  answer --file <answers.json>             keep many answers at once: {"<job-id>": <answer>, ...}
-  answer <job-id> '<json>'                 the assistant's answer to a job; the next scan checks it and uses it
-  rule missed <path:line> [--save]         propose a rule that finds what the scan missed there (kept with --save)
-  rule exclude <node-id>                   leave a node out of every scan ("not a flow")
-  rule draft --example <path:line>... [--save]   for code no adapter reads: the LLM drafts a rule, kept only if it
-                                           reproduces the examples exactly
-  rule list                                the rules each repo has learned (<repo>/.flows/rules.jsonl)
-  eval [--keys <dir>] [--samples <dir>]    recall and precision against hand-written answer keys (default: the
-                                           sample apps), exiting 1 on any miss or extra; in a project folder also
-                                           the Decider's accuracy, calibration and drift since its last refit
-  models list                              the embedding model catalogue
-  decide <task> <text>                     run the Decider once, all of the task's labels allowed
-  trace [--kind decision|llm_call] [--type <task>] [--last <n>] [--json]
-  cost [--last <n>]                        LLM calls, tokens and cost of each run (a cost only with
-                                           llm.price_per_mtok in the config; local models and the assistant cost 0)`;
+  init [--name <name>]                     create .flows/config.json
+  repo add <path> --role web|api           register a repo folder (repo list shows them)
+  scan                                     find the flows in each repo's code
+  show flows [--json]                      the flows found, each step with the code behind it
+  agent <url> [--as <name>] [--auto]       open the app and tell it what to do, in your own words (typed or
+                                           spoken); "save <name>" adds it to the regression suite as a Playwright test
+  login <url> --as <name>                  log in by hand once; the agent and its tests reuse the session
+  export [--format plan] [--out <file>]    the flows as JSON, or as a Playwright test plan
+  ui [--port <n>]                          the flows on a local page`;
 
 // A wrong option is the user's mistake: one line and the way to the help, not Node's stack.
 const parsed = (() => {
@@ -170,46 +121,6 @@ function progress(): (file: string, received: number, total: number) => void {
   };
 }
 
-function formatEvent(event: TraceEvent): string {
-  if (event.kind === 'decision') {
-    return `${event.at}  decision  ${event.decision_type}  ${event.label} (${event.source}, p=${Math.max(...Object.values(event.probs)).toFixed(2)})  ${event.model_version}  ${JSON.stringify(event.input)}`;
-  }
-  if (event.kind === 'verdict') return `${event.at}  verdict  ${event.stage}  ${event.subject}  ${event.outcome}${event.reasons.length > 0 ? `  ${event.reasons.join('; ')}` : ''}`;
-  const tokens = event.tokens ? `tokens ${event.tokens.input}/${event.tokens.output}` : 'no token count';
-  return `${event.at}  llm_call  ${event.purpose}  ${event.llm_call.ok ? 'ok' : `failed: ${event.llm_call.error}`}  ${event.model_version}  ${tokens}`;
-}
-
-function showTrace(project: Project): void {
-  let events = readTrace(traceFile(projectDataDir(project)));
-  if (values.kind) events = events.filter((event) => event.kind === values.kind);
-  if (values.type) events = events.filter((event) => event.kind === 'decision' && event.decision_type === values.type);
-  if (values.last) events = events.slice(-Number(values.last));
-  for (const event of events) console.log(values.json ? JSON.stringify(event) : formatEvent(event));
-}
-
-function listModels(project: Project): void {
-  const models = join(storageDir(project), 'models');
-  for (const entry of CATALOGUE) {
-    const megabytes = Math.round(entry.files.reduce((sum, file) => sum + file.size, 0) / 1e6);
-    const downloaded = entry.files.every((file) => existsSync(join(modelDir(models, entry), file.path)));
-    const inUse = project.config.embedder.provider === 'local' && project.config.embedder.model === entry.id;
-    console.log(`${inUse ? '*' : ' '} ${entry.id}  ${entry.license}  ${entry.dims} dims  ${megabytes} MB  ${downloaded ? 'downloaded' : 'not downloaded'}  ${entry.source}@${entry.revision.slice(0, 7)}`);
-  }
-}
-
-function showStacks(project: Project, repos: readonly Repo[]): void {
-  for (const repo of repos) {
-    const stack = stackOf(project.root, repo);
-    if (values.json) {
-      console.log(JSON.stringify({ ...repo, ...stack }));
-      continue;
-    }
-    console.log(`${repo.role}  ${repo.path}  ${stack.framework ?? 'unknown'}${stack.version ? ` ${stack.version}` : ''}  (${stack.source})`);
-    for (const line of stack.evidence) console.log(`    ${line}`);
-    for (const line of stack.warnings) console.log(`  ! ${line}`);
-  }
-}
-
 const jobsFile = (project: Project): string => join(projectDataDir(project), 'jobs.json');
 
 function engineDeps(project: Project, embedder: ReturnType<typeof createEmbeddingProvider>): EngineDeps {
@@ -265,7 +176,7 @@ async function scanAll(project: Project): Promise<void> {
     const { stack, graph, coverage, ms } = await scanRepo(project, repo, { embedder, possiblyMissed: { minSimilarity, limit } });
     console.log(`${repo.role}  ${repo.path}  ${stack.framework ?? 'unknown framework'}${stack.version ? ` ${stack.version}` : ''}  (${ms.toFixed(0)} ms)`);
     if (graph === undefined) {
-      console.log('  no adapter fits this repo, so there is no graph; see "flows stack"');
+      console.log('  no adapter fits this repo, so there is no graph');
       continue;
     }
     const counts = new Map<string, number>();
@@ -279,7 +190,6 @@ async function scanAll(project: Project): Promise<void> {
     const unrecognised = coverage.unrecognised.filter((note) => !(asApi && note.reason.includes('--role api too')));
     if (unrecognised.length > 0) console.log(`  unrecognised (${unrecognised.length}):`);
     for (const note of unrecognised) console.log(`    ${note.file}:${note.line}  ${note.reason}`);
-    if (coverage.missed.length > 0) console.log(`  possibly missed: ${coverage.missed.length}; see "flows show missed" (listed for review, never added to the graph)`);
     scanned.push({ repo, graph });
   }
   for (const { repo, graph } of scanned) {
@@ -292,17 +202,8 @@ async function scanAll(project: Project): Promise<void> {
     for (const flow of set.flows.filter((candidate) => candidate.tags.includes(STALE))) console.log(`  stale: ${flow.id}  ${flow.name}: ${(set.reasons[flow.id] ?? []).filter((reason) => reason.startsWith('stale')).join('; ')}`);
     for (const flow of set.gone) console.log(`  gone: ${flow.id}  ${flow.name}: ${flow.reason}`);
   }
-  if (engine.llm.pending > 0) console.log(`${engine.llm.pending} AI job(s) wait for your coding assistant: run "flows jobs", answer them, then scan again`);
-  const run = costs(readTrace(traceFile(projectDataDir(project))), priceOf(project.config.llm)).find((candidate) => candidate.run === RUN);
-  console.log(run === undefined ? 'LLM: no calls this scan' : `LLM: ${costLine(run)}; see "flows cost"`);
 }
 
-const money = (value: number) => `$${value.toFixed(value < 0.01 ? 4 : 2)}`;
-
-function costLine(run: RunCost): string {
-  const tokens = run.models.map((use) => `${use.model} ${use.calls} calls, ${use.input} in / ${use.output} out tokens${use.uncounted > 0 ? ` (${use.uncounted} without a count)` : ''}`).join('; ');
-  return `${tokens}; ${run.cost === null ? 'cost unknown (set llm.price_per_mtok to price it)' : money(run.cost)}`;
-}
 
 // PLAN.md Phase 7 setup: download the models ahead of time (some coding assistants block the network in their
 // sandbox), checksummed, and say whether the explorer has a browser to drive. Works with or without a project.
@@ -384,29 +285,6 @@ async function setup(): Promise<void> {
   }
 }
 
-// PLAN.md Phase 7: tokens and cost per run, from the trace.
-function showCost(project: Project): void {
-  const runs = costs(readTrace(traceFile(projectDataDir(project))), priceOf(project.config.llm)).slice(-Number(values.last ?? 10));
-  if (runs.length === 0) console.log('no LLM calls yet');
-  for (const run of runs) console.log(`${run.run}  ${costLine(run)}`);
-}
-
-function showJobs(project: Project): void {
-  const pending = Object.entries(loadJobs(jobsFile(project))).filter(([, job]) => job.answer === undefined);
-  if (values.json) {
-    console.log(JSON.stringify(pending.map(([id, job]) => ({ id, purpose: job.purpose, instructions: job.system, facts: job.prompt, answer_schema: job.schema, ...(job.error === undefined ? {} : { last_refusal: job.error }) })), null, 2));
-    return;
-  }
-  if (pending.length === 0) console.log('no AI jobs are waiting');
-  for (const [id, job] of pending) {
-    console.log(`${id}  ${job.purpose}  (asked ${job.asked})`);
-    console.log(`  instructions: ${job.system}`);
-    console.log(`  facts: ${job.prompt.replace(/\n/g, ' ')}`);
-    console.log(`  answer with JSON that meets: ${JSON.stringify(job.schema)}`);
-    if (job.error !== undefined) console.log(`  the last answer was refused: ${job.error}`);
-  }
-}
-
 // The last scan's flows: status, confidence, id, name, category and each step with its evidence; then the precision
 // of what reviewers marked.
 function showFlows(project: Project, what: 'flows' | 'rejected' | 'unreachable'): void {
@@ -454,48 +332,10 @@ function openBrowser(url: string): void {
   spawn(command, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 }
 
-// The repo whose last scan has this flow. Ids come from node ids, so two repos of the same role can share one
-// ("Open /"); --repo picks the repo.
-function ownerOf(project: Project, id: string): Repo {
-  const repos = values.repo === undefined ? project.config.repos : [findRepo(project, values.repo, values.role)];
-  const owners = repos.filter((repo) => loadFlows(project, repo)?.flows.some((flow) => flow.id === id));
-  if (owners.length !== 1) {
-    throw new FlowsError(owners.length === 0 ? `no flow ${id} in the last scan; see "flows show flows"` : `${id} is in ${owners.map((repo) => repo.path).join(' and ')}; add --repo <path>`);
-  }
-  return owners[0];
-}
-
-function review(project: Project, id: string | undefined, verdict: string | undefined): void {
-  if (id === undefined || (verdict !== 'correct' && verdict !== 'wrong' && verdict !== 'never')) throw new FlowsError('usage: flows review <flow-id> correct|wrong|never [--comment <text>]');
-  const owners = [ownerOf(project, id)];
-  const dir = resolve(project.root, owners[0].path);
-  addRule(dir, { type: 'feedback', flow: id, kind: verdict, ...(values.comment === undefined ? {} : { comment: values.comment }), added: now() });
-  console.log(`${id} marked ${verdict} in ${rulesFile(dir)}; run "flows scan" to apply it`);
-}
-
-function showMissed(project: Project): void {
-  for (const repo of project.config.repos) {
-    const coverage = readCache(repoFile(project, 'coverage', repo), CoverageSchema);
-    if (coverage === undefined) {
-      console.log(`${repo.role}  ${repo.path}: not scanned yet; run "flows scan"`);
-      continue;
-    }
-    for (const suspect of coverage.missed) console.log(values.json ? JSON.stringify({ repo: repo.path, ...suspect }) : `${repo.role}  ${repo.path}  ${suspect.file}:${suspect.line}  ${suspect.reason}`);
-  }
-}
-
 function describe(graph: Graph, node: Graph['nodes'][number]): string {
   const linked = (kind: string) => graph.edges.filter((edge) => edge.from === node.id && edge.kind === kind).map((edge) => edge.to.split(':').slice(2).join(':'));
   const extra = node.kind === 'route' ? `  -> ${linked('handled-by').join(', ') || 'no handler'}${linked('guarded-by').length > 0 ? `  guarded by ${linked('guarded-by').join(', ')}` : ''}` : '';
   return `${node.id}  ${node.file}:${node.line}${extra}`;
-}
-
-function showCrossCheck(project: Project): void {
-  for (const repo of project.config.repos) {
-    const set = loadFlows(project, repo);
-    console.log(`${repo.role}  ${repo.path}`);
-    for (const line of set === undefined ? ['  no flows yet; run "flows scan"'] : crossCheckLines(set)) console.log(line);
-  }
 }
 
 // The login a run signs in as: --as names it, and it must have a saved session or env credentials.
@@ -506,29 +346,13 @@ function loginName(): string | undefined {
   return parsed.data;
 }
 
-// `flows explore`: one read-only run, kept in the cache, then every scanned repo's flows again with the cross-check.
-async function exploreLive(project: Project, url: string): Promise<void> {
-  const embedder = createEmbeddingProvider(project.config.embedder, join(storageDir(project), 'models'), progress());
-  const engine = engineDeps(project, embedder);
-  const { run, sets, noRepoScanned } = await exploreProject(project, { url, as: loginName(), headed: values.headed, allowWrites: values['allow-writes'], allowDestructive: values['allow-destructive'] }, engine, (line) => console.log(line));
-  if (noRepoScanned) console.log('no repo is scanned yet: pages are grouped by guessed ids, and nothing is cross-checked; run "flows scan" first');
-  for (const line of runLines(run)) console.log(line);
-  for (const { repo, set } of sets) {
-    console.log(`${repo.role}  ${repo.path}`);
-    for (const line of crossCheckLines(set)) console.log(line);
-  }
-  if (engine.llm.pending > 0) console.log(`${engine.llm.pending} AI job(s) wait for your coding assistant: run "flows jobs", answer them, then explore or scan again`);
-}
-
 // What a graph holds, by node kind (show routes, show pages, ...).
 const NODE_KINDS = ['route', 'handler', 'guard', 'middleware', 'request-schema', 'response', 'model', 'page', 'layout', 'component', 'form', 'action', 'api-call'];
 
 function show(project: Project, what: string): void {
-  if (what === 'crosscheck') return showCrossCheck(project);
-  if (what === 'missed') return showMissed(project);
   if (what === 'flows' || what === 'rejected' || what === 'unreachable') return showFlows(project, what);
   const kind = what.replace(/s$/, '');
-  if (!NODE_KINDS.includes(kind)) throw new FlowsError(`there is no "${what}" to show; one of: flows, rejected, unreachable, missed, crosscheck, ${NODE_KINDS.map((each) => (each.endsWith('ware') ? each : `${each}s`)).join(', ')}`);
+  if (!NODE_KINDS.includes(kind)) throw new FlowsError(`there is no "${what}" to show; one of: flows, rejected, unreachable, ${NODE_KINDS.map((each) => (each.endsWith('ware') ? each : `${each}s`)).join(', ')}`);
   for (const repo of project.config.repos) {
     const graph = loadGraph(project, repo);
     if (graph === undefined) {
@@ -539,130 +363,9 @@ function show(project: Project, what: string): void {
   }
 }
 
-// A place the user points at ("apps/api/src/server.ts:17", from the project root) -> its repo and repo-relative file.
-function locate(project: Project, place: string): { repo: Repo; file: string; line: number } {
-  const match = /^(.+):([1-9]\d*)$/.exec(place);
-  if (match === null) throw new FlowsError(`"${place}" should look like path/to/file.ts:17`);
-  const absolute = resolve(project.root, match[1]);
-  const inside = project.config.repos
-    .map((repo) => ({ repo, file: relative(resolve(project.root, repo.path), absolute) }))
-    .filter(({ repo, file }) => !file.startsWith('..') && (values.role === undefined || repo.role === values.role))
-    .sort((a, b) => a.file.length - b.file.length);
-  if (inside.length === 0) throw new FlowsError(`${match[1]} is not inside a registered repo`);
-  if (inside.length > 1 && inside[0].file === inside[1].file) throw new FlowsError(`${match[1]} is in a repo registered as both web and api; add --role`);
-  return { ...inside[0], line: Number(match[2]) };
-}
-
-function saveOrHint(repoDir: string, rule: Parameters<typeof addRule>[1]): void {
-  if (!values.save) {
-    console.log('not saved: run the same command with --save to keep it');
-    return;
-  }
-  addRule(repoDir, rule);
-  console.log(`saved to ${rulesFile(repoDir)}; run "flows scan" to use it`);
-}
-
-async function rule(project: Project, action: string | undefined, args: string[]): Promise<void> {
-  switch (action) {
-    case 'missed': {
-      if (!args[0]) throw new FlowsError('usage: flows rule missed <path:line> [--save]');
-      const { repo, file, line } = locate(project, args[0]);
-      const proposal = await proposeRule(project, repo, { file, line });
-      console.log(`proposed rule: ${JSON.stringify(proposal.rule)}`);
-      console.log(`it adds ${proposal.finds.length} node(s):`);
-      for (const id of proposal.finds) console.log(`  ${id}`);
-      return saveOrHint(resolve(project.root, repo.path), proposal.rule);
-    }
-    case 'exclude': {
-      if (!args[0]) throw new FlowsError('usage: flows rule exclude <node-id>');
-      const owners = project.config.repos.filter((repo) => loadGraph(project, repo)?.nodes.some((node) => node.id === args[0]) && (values.role === undefined || repo.role === values.role));
-      if (owners.length !== 1) throw new FlowsError(owners.length === 0 ? `no scanned graph has ${args[0]}; run "flows scan" or check the id with "flows show"` : `${args[0]} is in more than one repo; add --role`);
-      addRule(resolve(project.root, owners[0].path), { type: 'exclude', node: args[0], added: now() });
-      console.log(`${args[0]} will be left out of every scan of ${owners[0].path}; run "flows scan"`);
-      return;
-    }
-    case 'draft': {
-      const examples = (values.example ?? []).map((place) => locate(project, place));
-      if (examples.length === 0) throw new FlowsError('usage: flows rule draft --example <path:line> [--example <path:line> ...] [--save]');
-      const repo = examples[0].repo;
-      if (examples.some((example) => example.repo !== repo)) throw new FlowsError('all examples must be in the same repo');
-      const dir = resolve(project.root, repo.path);
-      const sources = new Map(listFiles(dir).filter(isSource).map((path) => [path, readFileSync(join(dir, path), 'utf8')]));
-      const gateway = createGateway(project.config.llm, new JsonlTraceSink(traceFile(projectDataDir(project))), jobsFile(project));
-      const result = await draftRule(gateway, repo.role === 'api' ? 'route' : 'page', examples.map(({ file, line }) => `${file}:${line}`), sources);
-      if (!result.accepted) throw new FlowsError(`the drafted rule was rejected: ${result.reason}`);
-      console.log(`drafted rule (reproduces all ${examples.length} example(s)): ${JSON.stringify(result.rule)}`);
-      return saveOrHint(dir, result.rule);
-    }
-    case 'list':
-      for (const repo of project.config.repos) {
-        for (const learned of loadRules(resolve(project.root, repo.path))) console.log(`${repo.role}  ${repo.path}  ${JSON.stringify(learned)}`);
-      }
-      return;
-    default:
-      throw new FlowsError('usage: flows rule missed|exclude|draft|list ...');
-  }
-}
-
-async function evalAll(): Promise<void> {
-  const keys = values.keys ?? fileURLToPath(new URL('../../ground-truth/', import.meta.url));
-  const samples = values.samples ?? fileURLToPath(new URL('../../fixtures/samples/', import.meta.url));
-  const cell = (found: Score | undefined) =>
-    found === undefined ? '-' : `${found.matched}/${found.expected}  recall ${(found.recall * 100).toFixed(0)}%  precision ${(found.precision * 100).toFixed(0)}%`;
-  let clean = true;
-  console.log(`${'app'.padEnd(28)}${'endpoints'.padEnd(40)}pages`);
-  for (const key of loadKeys(keys)) {
-    const result = await evaluate(key, join(samples, key.app));
-    console.log(`${key.app.padEnd(28)}${cell(result.endpoints).padEnd(40)}${cell(result.pages)}`);
-    for (const [what, found] of [['endpoint', result.endpoints], ['page', result.pages]] as const) {
-      for (const missed of found?.missed ?? []) console.log(`    missed ${what}: ${missed}`);
-      for (const extra of found?.extra ?? []) console.log(`    extra ${what}: ${extra}`);
-      if ((found?.missed.length ?? 0) + (found?.extra.length ?? 0) > 0) clean = false;
-    }
-    for (const [role, coverage] of Object.entries(result.coverage)) {
-      console.log(`    ${role}: ${coverage.unrecognised.length} unrecognised, ${coverage.missed.length} possibly missed (pattern search), ${coverage.parseErrors.length} files with parse errors  (${result.ms.toFixed(0)} ms)`);
-    }
-  }
-  if (existsSync(join(root, '.flows', 'config.json'))) await evalDecider(loadProject(root));
-  else console.log('\nno Flows project here, so no Decider report; run "flows eval" in a project folder for it');
-  if (!clean) process.exitCode = 1;
-}
-
-// PLAN.md Phase 7 eval harness: each decision type on its held-out half, with what the project taught it, and the
-// drift monitor. Its own decisions are kept out of the project's trace, which the drift monitor reads.
-async function evalDecider(project: Project): Promise<void> {
-  const learned = learnedExamples(project);
-  const tasks = withLearned(loadBuiltInTasks(), learned);
-  const decider = new DeciderV1({
-    tasks,
-    provider: createEmbeddingProvider(project.config.embedder, join(storageDir(project), 'models'), progress()),
-    trace: new MemoryTraceSink(),
-    cacheDir: join(projectDataDir(project), 'index'),
-    threshold: (task) => threshold(project.config, task),
-  });
-  const pct = (value: number) => `${(value * 100).toFixed(0)}%`;
-  const events = readTrace(traceFile(projectDataDir(project)));
-  console.log('\nDecider (held-out half of each labelled set, with this project\'s learned examples)');
-  for (const task of tasks) {
-    const report = await evaluateTask(decider, task);
-    const added = Object.values(learned[task.task] ?? {}).flat().length;
-    console.log(`  ${task.task.padEnd(18)} accuracy ${pct(report.accuracy)} on ${report.decided}/${report.heldOut} decided (coverage ${pct(report.coverage)})  ECE ${report.ece.toFixed(2)}  learned examples ${added}`);
-    console.log(`    ${report.labels.map((label) => `${label.label}: precision ${pct(label.precision)} recall ${pct(label.recall)}`).join('  |  ')}`);
-    if (report.accuracy < 0.9) console.log('    below the 90% gate');
-    const version = await decider.version(task.task);
-    const decisions = new Map(events.flatMap((event) => (event.kind === 'decision' && event.decision_type === task.task && event.model_version === version ? [[event.input, event.label] as const] : [])));
-    const found = drift(task.task, decisions, learned[task.task] ?? {}, project.config.decider.drift_warn);
-    const rate = found.rate === null ? `too few to tell (${found.overridden} of ${MIN_OVERRIDES} needed)` : pct(found.rate);
-    console.log(`    drift since the last refit: ${found.overridden} of ${found.decided} decisions overridden, ${rate}${found.warn ? `  WARNING: above decider.drift_warn ${project.config.decider.drift_warn}` : ''}`);
-  }
-}
-
 async function run(): Promise<void> {
   const [command, sub, ...rest] = positionals;
-  if (command === 'rule') return rule(loadProject(root), sub, rest);
   switch (`${command ?? ''} ${command === 'repo' || command === 'models' || command === 'stack' ? (sub ?? '') : ''}`.trim()) {
-    case 'setup':
-      return await setup();
     case 'init': {
       let project = initProject(root, values.name ?? basename(root));
       console.log(`created ${join(root, '.flows', 'config.json')} (project ${project.config.id})`);
@@ -684,29 +387,11 @@ async function run(): Promise<void> {
     case 'repo list':
       for (const repo of loadProject(root).config.repos) console.log(`${repo.role}  ${repo.path}`);
       return;
-    case 'stack': {
-      const project = loadProject(root);
-      return showStacks(project, project.config.repos);
-    }
-    case 'stack set': {
-      const [path, name] = rest;
-      if (!path || !name) throw new FlowsError('usage: flows stack set <path> <framework|auto> [--role web|api]');
-      const project = loadProject(root);
-      const framework = name === 'auto' ? undefined : name;
-      // The framework says which role it reads, so --role is only needed for "auto" on a folder with both roles.
-      const repo = findRepo(project, path, values.role ?? ADAPTERS.find((adapter) => adapter.id === framework)?.role);
-      if (framework !== undefined) adapterFor(framework, repo.role);
-      return showStacks(setFramework(project, repo, framework), [{ ...repo, framework }]);
-    }
     case 'scan':
       return await scanAll(withRepos(loadProject(root)));
-    case 'eval':
-      return await evalAll();
     case 'show':
       if (!sub) throw new FlowsError('usage: flows show <kind> [--json], e.g. flows show routes');
       return show(withRepos(loadProject(root)), sub);
-    case 'review':
-      return review(loadProject(root), sub, rest[0]);
     case 'export': {
       const project = withRepos(loadProject(root));
       const sets = project.config.repos.map((repo) => loadFlows(project, repo));
@@ -736,87 +421,9 @@ async function run(): Promise<void> {
       }
       return;
     }
-    case 'verify-locators': {
-      if (!sub) throw new FlowsError('usage: flows verify-locators <url> [--as <name>]');
-      const project = withRepos(loadProject(root));
-      const sets = project.config.repos.map((repo) => loadFlows(project, repo));
-      if (sets.some((set) => set === undefined)) throw new FlowsError('some repos have no flows yet; run "flows scan"');
-      const exported = exportFlows(sets.flatMap((set) => set ?? []), categories(project.config), false);
-      const name = loginName();
-      const saved = name === undefined ? undefined : sessionFile(project, name);
-      const results = await verifyLocators(exported.flows, new URL(sub), { browser: project.config.explorer.browser, storageState: saved !== undefined && existsSync(saved) ? saved : undefined, safe: project.config.explorer.safe_requests, log: console.log });
-      saveChecks(project, { ...loadChecks(project), ...checksOf(results) });
-      for (const r of results) console.log(`${r.result.padEnd(9)} ${r.page}  ${r.selector}${r.after === undefined ? '' : `  (after clicking ${r.after.join(', ')})`}${r.note === undefined ? '' : `  (${r.note})`}`);
-      const count = (what: string) => results.filter((r) => r.result === what).length;
-      console.log(`${count('verified')} verified, ${count('missing')} missing, ${count('ambiguous')} ambiguous, ${count('skipped')} skipped; "flows export" now carries these`);
-      return;
-    }
-    case 'run': {
-      // The API flows as pass/fail cases against a running app; exits 1 if any case fails (see run/api-runner.ts).
-      if (!sub) throw new FlowsError('usage: flows run <url> [--as <name>] [--allow-writes] [--out results.json]');
-      const project = withRepos(loadProject(root));
-      const sets = project.config.repos.map((repo) => loadFlows(project, repo));
-      if (sets.some((set) => set === undefined)) throw new FlowsError('some repos have no flows yet; run "flows scan"');
-      if (values['allow-writes']) requireTestHost(sub, project.config.explorer.test_hosts);
-      const name = loginName();
-      const exported = exportFlows(sets.flatMap((set) => set ?? []), categories(project.config), false);
-      const results = await runApiFlows({ baseUrl: sub, flows: exported.flows, allowWrites: values['allow-writes'], ...(name === undefined ? {} : { credentials: envCredentials(project.config.explorer, name) }), log: console.log });
-      if (values.out !== undefined) writeJsonAtomic(resolve(values.out), results, 2);
-      console.log(summary(results));
-      if (results.some((one) => one.outcome === 'fail')) process.exitCode = 1;
-      return;
-    }
-    case 'cleanup': {
-      // Hands the project's own cleanup command the list of what Flows wrote, and nothing else. Flows deletes nothing itself.
-      const project = loadProject(root);
-      const created = loadRuns(project).flatMap(createdIn);
-      if (created.length === 0) {
-        console.log('no run of this project wrote anything to an app; nothing to clean up');
-        return;
-      }
-      const ledger = join(projectDataDir(project), 'ledger.json');
-      writeJsonAtomic(ledger, created, 2);
-      const command = project.config.explorer.cleanup;
-      console.log(`${created.length} write(s) by Flows runs, listed in ${ledger}`);
-      if (command === undefined) {
-        console.log('nothing was deleted: set explorer.cleanup to a command that deletes only what that file lists (it gets FLOWS_LEDGER=<the file>), or remove them by hand');
-        return;
-      }
-      if (!values.yes) {
-        if (!process.stdin.isTTY) throw new FlowsError(`this runs "${command}" on the app's data; add --yes to say so`);
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        const reply = await rl.question(`Run "${command}" with FLOWS_LEDGER=${ledger}? y/n `);
-        rl.close();
-        if (!reply.trim().toLowerCase().startsWith('y')) return;
-      }
-      await runReset(command, project.root, console.log, { FLOWS_LEDGER: ledger });
-      console.log('cleanup command finished');
-      return;
-    }
-    case 'runs': {
-      // The live runs by origin: an old staging run keeps feeding the flows until it is dropped.
-      const project = loadProject(root);
-      const runs = loadRuns(project);
-      if (values.drop !== undefined) {
-        const gone = runs.filter((run) => run.origin === values.drop);
-        for (const run of gone) rmSync(runDir(project, run.id), { recursive: true, force: true });
-        console.log(`dropped ${gone.length} run(s) of ${values.drop}; run "flows scan" to rebuild the flows`);
-        return;
-      }
-      if (values.writes) {
-        for (const created of runs.flatMap(createdIn)) console.log(`${created.run}  ${created.method} ${created.path}  ${created.status}${created.id === undefined ? '' : `  id ${created.id}`}`);
-        return;
-      }
-      for (const run of runs) console.log(`${run.id}  ${run.origin}  ${run.session ?? 'signed out'}  ${run.states.length} pages`);
-      if (runs.length === 0) console.log('no live runs yet');
-      return;
-    }
     case 'agent':
       if (!sub) throw new FlowsError('usage: flows agent <url> [--as <name>] [--auto]');
       return await runAgent(loadProject(root), sub, { as: loginName(), auto: values.auto });
-    case 'explore':
-      if (!sub) throw new FlowsError('usage: flows explore <url> [--as <name>] [--headed]');
-      return await exploreLive(loadProject(root), sub);
     case 'login': {
       const name = loginName();
       if (!sub || name === undefined) throw new FlowsError('usage: flows login <url> --as <name>');
@@ -826,91 +433,17 @@ async function run(): Promise<void> {
         await new Promise<void>((done) => process.stdin.once('data', () => done()));
         process.stdin.pause();
       });
-      console.log(`saved the session "${name}" in Flows' cache (never in .flows/); "flows explore ${sub} --as ${name}" uses it`);
-      return;
-    }
-    case 'inspect': {
-      const project = loadProject(root);
-      const flow = values.flow === undefined ? undefined : { repo: ownerOf(project, values.flow), id: values.flow };
-      const embedder = createEmbeddingProvider(project.config.embedder, join(storageDir(project), 'models'), progress());
-      const result = await walkInInspector(project, { url: sub, as: loginName(), flow }, engineDeps(project, embedder), (line) => console.log(line));
-      for (const line of runLines(result.run)) console.log(line);
-      if (flow !== undefined) console.log(`  ticked ${result.ticked.length} of ${result.steps} steps of ${flow.id}`);
-      for (const { repo, set } of result.sets) {
-        console.log(`${repo.role}  ${repo.path}`);
-        for (const line of crossCheckLines(set)) console.log(line);
-      }
-      return;
-    }
-    case 'qa': {
-      const project = withRepos(loadProject(root));
-      const embedder = createEmbeddingProvider(project.config.embedder, join(storageDir(project), 'models'), progress());
-      const engine = engineDeps(project, embedder);
-      for (const repo of project.config.repos) {
-        const set = loadFlows(project, repo);
-        if (set === undefined) throw new FlowsError(`${repo.role} ${repo.path} has no flows yet; run "flows scan"`);
-        const ids = new Set(set.flows.filter((flow) => flow.status !== 'rejected' && (!values.changed || set.since?.changes[flow.id] !== undefined)).map((flow) => flow.id));
-        const done = await qaFlows(set, ids, engine.llm, now());
-        saveFlows(project, repo, set);
-        const reviews = [...ids].flatMap((id) => (set.qa[id] === undefined ? [] : [{ flow: set.flows.find((flow) => flow.id === id), qa: set.qa[id] }]));
-        const count = (verdict: string) => reviews.filter((review) => review.qa.verdict === verdict).length;
-        console.log(`${repo.role}  ${repo.path}: ${done} reviewed now; ${count('ready')} ready, ${count('needs-work')} need work, ${count('not-testable')} not testable`);
-        for (const { flow, qa } of reviews.filter((review) => review.qa.verdict !== 'ready')) console.log(`  ${qa.verdict}  ${flow?.id}  ${flow?.name}${qa.gaps.length === 0 ? '' : `: ${qa.gaps.join('; ')}`}`);
-      }
-      if (engine.llm.pending > 0) console.log(`${engine.llm.pending} AI job(s) wait for your coding assistant: run "flows jobs", answer them, then run qa again`);
-      return;
-    }
-    case 'jobs':
-      return showJobs(loadProject(root));
-    case 'answer': {
-      const [answer] = rest;
-      if (values.file !== undefined) {
-        // Many at once: a JSON file of {"<job-id>": <answer>} (or a list of [id, answer] pairs), as `flows jobs --json` ids.
-        const given = JSON.parse(readFileSync(resolve(values.file), 'utf8')) as Record<string, unknown> | [string, unknown][];
-        const pairs = Array.isArray(given) ? given : Object.entries(given);
-        const file = jobsFile(loadProject(root));
-        let kept = 0;
-        for (const [id, each] of pairs) {
-          try {
-            answerJob(file, id, JSON.stringify(each));
-            kept++;
-          } catch (error) {
-            console.log(`${id}: ${(error as Error).message}`);
-          }
-        }
-        console.log(`kept ${kept} of ${pairs.length} answers; run "flows scan" to check them and use them`);
-        return;
-      }
-      if (!sub || answer === undefined) throw new FlowsError("usage: flows answer <job-id> '<json>'  or  flows answer --file <answers.json>");
-      answerJob(jobsFile(loadProject(root)), sub, answer);
-      console.log(`kept the answer to ${sub}; run "flows scan" to check it and use it`);
+      console.log(`saved the session "${name}" in Flows' cache (never in .flows/); "flows agent ${sub} --as ${name}" uses it`);
       return;
     }
     case 'ui': {
       const port = values.port === undefined ? 0 : Number(values.port);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new FlowsError(`--port must be a port number, not "${values.port}"`);
-      const project = loadProject(root);
-      const embedder = createEmbeddingProvider(project.config.embedder, join(storageDir(project), 'models'), progress());
-      const trace = new JsonlTraceSink(traceFile(projectDataDir(project)));
-      const ui = await startUi(project, { ...engineDeps(project, embedder), embedder, gatewayFor: (config) => createGateway(config, trace, jobsFile(project)) }, port);
-      console.log(`review page: ${ui.url}  (Ctrl-C stops it)`);
+      const ui = await startUi(loadProject(root), port);
+      console.log(`${ui.url}  (Ctrl-C stops it)`);
       openBrowser(ui.url);
       return;
     }
-    case 'models list':
-      return listModels(loadProject(root));
-    case 'decide': {
-      const text = [sub, ...rest].slice(1).join(' ');
-      const task = loadBuiltInTasks().find((candidate) => candidate.task === sub);
-      if (!sub || !text) throw new FlowsError('usage: flows decide <task> <text>');
-      const decision = await createDecider(loadProject(root), progress()).decide(sub, text, task?.labels ?? []);
-      console.log(JSON.stringify(decision, null, 2));
-      return;
-    }
-    case 'trace':
-      return showTrace(loadProject(root));
-    case 'cost':
-      return showCost(loadProject(root));
     default:
       console.log(USAGE);
       if (command !== undefined && command !== 'help') process.exitCode = 1;

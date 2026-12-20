@@ -37,7 +37,7 @@ flows agent http://localhost:3000    # tell it what to do
 | `flows heal [name]` | Replay your saved flows against the running app. A button or field that was renamed is found under its new name, and the flow and its test are rewritten. What it cannot fix is listed for a person. |
 | `flows gaps` | Which found flows a saved flow covers (pages visited, buttons pressed, requests made), which are not covered, and pages your saved flows visit that the code doesn't have. |
 | `flows ui` | One local page: the flows in plain words and the tests you have saved. |
-| `flows agent <url> [--as <name>] [--auto] [--speak]` | Open the app in a visible browser and tell it what to do (below). |
+| `flows agent <url> [--as <name>] [--auto] [--speak] [--claude]` | Open the app in a visible browser and tell it what to do (below). `--claude` starts a Claude of its own so you can talk to it from the browser itself (see "Stay in the browser"). |
 | `flows mcp` | Let Claude (terminal or desktop) drive the agent as tools (see "Talk to it through Claude"). |
 | `flows login <url> --as <name>` | Log in by hand once; `agent --as <name>` reuses the session. |
 | `flows export [--format plan] [--out file]` | The flows as JSON, or as a Markdown test plan for Playwright's planner agents. |
@@ -66,6 +66,15 @@ click Sign in; ...            <- shown in the box; fix it if it is wrong, clear 
   `.spec.ts`, its test folder, relative `goto`s, `test.describe`, and its page-object methods and helpers wherever one
   does what the recorded steps did. If `@playwright/test` is installed it is run once, and a test that fails is not
   kept. Passwords are never written to it: the test reads `FLOWS_<FIELD>`.
+- It moves around a page like a person: `scroll down` (or `up`, `to the bottom`, `to <text>`), `hover Menu`,
+  `press Enter`, `select Large in Size`, `check Remember me` / `uncheck ...`. Say them any way you like ("scroll down a
+  bit", "tick the remember me box").
+- Choosing is a checkpoint too: a selected option, a ticked box, a chosen radio or an opened tab each adds a check
+  of the state it left, so the saved test fails if the control ever stops holding it. "A bit" of scrolling is about
+  300 pixels, "a lot" about 1600.
+- Saved tests verify things. `expect Welcome` (text is shown), `expect no Loading` (it is gone) and `expect url /home`
+  become assertions, and a page a click leads to gets its address and its main heading checked without being asked.
+  Ask Claude to check what a user would check, and it adds them.
 - `look` lists the page's headings, fields and buttons, so you (or Claude, below) can plan the next step. Flows itself
   plans nothing.
 - It keeps improving on the project it is pointed at. Per project it remembers your corrected phrases and where each
@@ -108,6 +117,15 @@ Flows never overwrites a test it did not write, only types `$FLOWS_*` secrets in
 guess at a button whose full name says delete, remove, pay and the like.
 
 `flows agent <url> --speak` reads replies aloud with the OS voice instead.
+
+## Stay in the browser
+
+`flows agent <url> --claude` opens the app with the Flows panel and starts a Claude for you in the background (your own
+`claude` command and login; Flows holds no model or key). Type in the panel's box, or dictate into it with your computer's
+dictation (macOS: the dictation key; Windows: Win+H), and that Claude drives the very window you are watching and answers
+in the panel (add `--speak` to hear the answers). The **Claude / Commands** button in the panel switches to typing exact
+commands. You never need the terminal. It is a separate Claude conversation from any other you have open, and each
+request is billed to your Claude account like any other.
 
 ## Test data
 

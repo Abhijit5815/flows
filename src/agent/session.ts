@@ -9,6 +9,9 @@ import { describe, ENV, explain, keyOf, parseCommand, perform, plain, settle, ty
 import { gitState, filesChanged } from '../ingest/gitstate.ts';
 import { accuracy, corrected, loadLessons, record } from './learning.ts';
 import { learnPage, loadSite, saveSite, type Site } from './knowledge.ts';
+import { randomBytes } from 'node:crypto';
+import { serveHttp } from '../mcp/server.ts';
+import { startClaude } from './claude.ts';
 import { speak } from './speak.ts';
 import { keep, loadEnv } from './testdata.ts';
 import { loadRecorded, saveFlow } from './suite.ts';
@@ -56,10 +59,16 @@ export type Session = {
 
 export async function openSession(project: Project, start: string, opts: { as?: string; auto?: boolean; log?: (line: string) => void; speak?: boolean; headless?: boolean } = {}): Promise<Session> {
   const echo = opts.log ?? console.log;
-  let trail: string[] | undefined; // what the pill shows for the run in progress
+  let trail: string[] | undefined; // what the run in progress said, for whoever asked (Claude, or the pill)
+  const pillLog: [string, boolean][] = []; // what the floating pill shows, live, whoever is driving
+  let pageRef: Page | undefined;
   const log = (line: string) => {
     echo(line);
     trail?.push(line.trim());
+    if (line.trim() !== '') {
+      pillLog.push([line.trim(), false]);
+      void pageRef?.evaluate(() => (window as unknown as { __flowsSync?: () => void }).__flowsSync?.()).catch(() => undefined);
+    }
     if (opts.speak === true && line.trim() !== '') speak(line);
   };
   loadEnv(project.root);
@@ -67,7 +76,9 @@ export async function openSession(project: Project, start: string, opts: { as?: 
   const saved = opts.as === undefined ? undefined : sessionFile(project, opts.as);
   const { browser, name } = await launchBrowser(project.config.browser, opts.headless === true);
   const context = await newContext(browser, saved !== undefined && existsSync(saved) ? saved : undefined);
+  await context.grantPermissions(['microphone'], { origin }).catch(() => undefined); // the panel's mic button
   const page = await context.newPage();
+  pageRef = page;
   const steps: Step[] = [];
   const lessons = loadLessons(project);
   const site = loadSite(project, origin);
@@ -84,7 +95,6 @@ export async function openSession(project: Project, start: string, opts: { as?: 
   });
 
   // The floating pill in the page: it hears (what I understood) and runs (what the box held when Enter was pressed).
-  const pillLog: [string, boolean][] = [];
   await page.exposeFunction('flowsNote', (text: string, bold: boolean) => void pillLog.push([text, bold]));
   await page.exposeFunction('flowsLog', () => pillLog);
   let queue: Promise<unknown> = Promise.resolve();
@@ -95,9 +105,8 @@ export async function openSession(project: Project, start: string, opts: { as?: 
       const asTyped = understood.commands.join('; ') === said;
       if (understood.commands.length > 0 && (asTyped || (opts.auto === true && understood.confident))) {
         trail = [];
-        if (!asTyped) trail.push(`understood: ${understood.commands.join('; ')}`);
+        if (!asTyped) log(`understood: ${understood.commands.join('; ')}`);
         await execute(understood.commands);
-        pillLog.push(...trail.map((line): [string, boolean] => [line, false]));
         trail = undefined;
         return { ran: true, lines: [], notes: understood.notes, commands: understood.commands, confident: true };
       }
@@ -112,15 +121,14 @@ export async function openSession(project: Project, start: string, opts: { as?: 
       const bad = final.find((command) => parseCommand(command, origin) === undefined);
       if (final.length === 0) {
         record(project, 'skipped');
-        trail.push('skipped');
-      } else if (bad !== undefined) trail.push(`I can't run "${bad}"; write it as a command, like: click Sign in`);
+        log('skipped');
+      } else if (bad !== undefined) log(`I can't run "${bad}"; write it as a command, like: click Sign in`);
       else {
         if (corrected(project, heard, proposed, final, await execute(final))) {
           lessons.splice(0, lessons.length, ...loadLessons(project));
-          trail.push('got it, I will remember that');
+          log('got it, I will remember that');
         }
       }
-      pillLog.push(...trail.map((line): [string, boolean] => [line, false]));
       trail = undefined;
       return [];
     }),
@@ -240,7 +248,7 @@ export async function openSession(project: Project, start: string, opts: { as?: 
 // while the agent is still learning you, shown in the box for you to correct before anything runs. A correction teaches
 // it; when it has been right 20 times running it suggests --auto, which runs what it is sure of without asking and
 // still asks about the rest. A line that fails is reported and not kept.
-export async function runAgent(project: Project, start: string, opts: { as?: string; auto?: boolean; speak?: boolean; input?: Readable; log?: (line: string) => void; onPage?: (page: Page) => Promise<void> } = {}): Promise<void> {
+export async function runAgent(project: Project, start: string, opts: { as?: string; auto?: boolean; speak?: boolean; claude?: boolean; input?: Readable; log?: (line: string) => void; onPage?: (page: Page) => Promise<void> } = {}): Promise<void> {
   const log = opts.log ?? console.log;
   const live = opts.input === undefined && process.stdin.isTTY === true; // a person at a keyboard, so there is a box to edit in
   const session = await openSession(project, start, { ...(opts.as === undefined ? {} : { as: opts.as }), ...(opts.auto === undefined ? {} : { auto: opts.auto }), ...(opts.speak === undefined ? {} : { speak: opts.speak }), log });
@@ -250,6 +258,21 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
   if (live && !opts.auto) log('I show you what I understood before I do it: change it if it is wrong (that teaches me), clear the line to skip, Enter to run.');
   if (recent.asked >= 20 && recent.accepted / recent.asked >= 0.95) log(`I was right ${recent.accepted} of the last ${recent.asked} times. Start with --auto and I will only stop to ask when I am unsure.`);
 
+  let stopClaude = (): void => undefined;
+  if (opts.claude === true) {
+    // A Claude of its own, driving this very window: type or dictate in the Flows box and it does it, and answers there.
+    const token = randomBytes(16).toString('hex');
+    const http = await serveHttp(project, session, token);
+    const claude = startClaude({ url: http.url, token, cwd: project.root });
+    await session.page.exposeFunction('flowsClaude', async (text: string) => {
+      const reply = await claude.ask(text);
+      if (opts.speak === true) speak(reply);
+      return reply;
+    });
+    await session.page.evaluate(() => (window as unknown as { __flowsSync?: () => void }).__flowsSync?.()).catch(() => undefined);
+    stopClaude = () => (claude.stop(), http.close());
+    log('Tell Claude what to do in the Flows box in the browser: type, or dictate with your computer (macOS: the dictation key; Windows: Win+H). The Claude button there switches to exact commands.');
+  }
   await opts.onPage?.(session.page);
   const lines = createInterface({ input: opts.input ?? process.stdin, ...(live ? { output: process.stdout, prompt: '> ' } : {}) });
   let pending: { heard: string; proposed: string[] } | undefined;
@@ -295,5 +318,6 @@ export async function runAgent(project: Project, start: string, opts: { as?: str
     if (live) lines.prompt();
   }
   log(`I know ${Object.keys(session.site.pages).length} pages of this app and ${loadLessons(project).length} of your phrases so far.`);
+  stopClaude();
   await session.end();
 }

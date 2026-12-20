@@ -21,7 +21,14 @@ const StepSchema = z.discriminatedUnion('do', [
   z.object({ do: z.literal('waitText'), text: z.string() }),
   z.object({ do: z.literal('fill'), how: z.enum(HOWS), text: z.string(), value: z.string(), secret: z.boolean(), key: z.string().optional(), gen: z.object({ kind: z.enum(KINDS), limit: z.number().optional(), min: z.number().optional(), max: z.number().optional() }).optional() }),
   z.object({ do: z.literal('click'), how: z.enum(HOWS), text: z.string(), within: z.string().optional(), first: z.boolean().optional(), calls: z.array(CallSchema).optional() }),
-  z.object({ do: z.literal('expectText'), text: z.string() }),
+  z.object({ do: z.literal('scroll'), dir: z.enum(['down', 'up', 'top', 'bottom']).optional(), px: z.number().optional(), to: z.string().optional() }),
+  z.object({ do: z.literal('hover'), how: z.enum(HOWS), text: z.string() }),
+  z.object({ do: z.literal('press'), key: z.string() }),
+  z.object({ do: z.literal('select'), how: z.enum(HOWS), text: z.string(), value: z.string() }),
+  z.object({ do: z.literal('check'), how: z.enum(HOWS), text: z.string(), on: z.boolean() }),
+  z.object({ do: z.literal('expectGone'), text: z.string() }),
+  z.object({ do: z.literal('expectField'), how: z.enum(HOWS), text: z.string(), value: z.string().optional(), state: z.enum(['checked', 'unchecked', 'selected']).optional() }),
+  z.object({ do: z.literal('expectText'), text: z.string(), auto: z.boolean().optional() }),
   z.object({ do: z.literal('expectUrl'), path: z.string() }),
 ]);
 export const RecordedSchema = z.object({ name: z.string(), origin: z.string(), saved: z.string(), steps: z.array(StepSchema), spec: z.string().optional() });
@@ -38,7 +45,7 @@ export function loadRecorded(project: Project): Recorded[] {
 
 const norm = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
 const camel = (name: string) => name.charAt(0).toLowerCase() + name.slice(1);
-const usesExpect = (steps: readonly Step[]) => steps.some((step) => step.do === 'expectText' || step.do === 'expectUrl');
+const usesExpect = (steps: readonly Step[]) => steps.some((step) => step.do === 'expectText' || step.do === 'expectUrl' || step.do === 'expectGone' || step.do === 'expectField');
 
 // A unit (a page-object method or helper) that does exactly these steps, with the values to hand it.
 function call(unit: Unit, window: readonly Step[]): { args: string[]; secrets: string[] } | undefined {
@@ -74,6 +81,7 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
   const instances = new Map<string, string>();
   const reused: string[] = [];
   const secrets = new Set<string>();
+  const checked = new Set<string>();
   for (let i = 0; i < steps.length; ) {
     const hit = units.flatMap((unit) => {
       const found = call(unit, steps.slice(i, i + unit.ops.length));
@@ -82,11 +90,17 @@ export function emit(name: string, steps: readonly Step[], origin: string, diale
     if (hit === undefined) {
       const step = steps[i] as Step;
       if (step.do === 'fill' && step.secret) secrets.add(keyOf(step));
-      body.push(lineOf(step, relative));
+      const line = lineOf(step, relative);
+      // The same check twice with nothing done in between adds nothing.
+      const isCheck = line.startsWith('await expect');
+      if (!isCheck) checked.clear();
+      if (!(isCheck && checked.has(line))) body.push(line);
+      if (isCheck) checked.add(line);
       i++;
       continue;
     }
     const { unit, args } = hit;
+    checked.clear();
     for (const name of hit.secrets) secrets.add(name);
     const from = importPath(specFile, unit.file);
     imports.set(from, (imports.get(from) ?? new Set()).add(unit.className ?? unit.name));

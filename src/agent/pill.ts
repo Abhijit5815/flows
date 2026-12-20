@@ -18,11 +18,23 @@ export const PILL = String.raw`(() => {
       'input{flex:1;min-width:0;border:1px solid #52525b;background:#27272a;color:#fff;border-radius:8px;padding:6px 8px}' +
       '.log{max-height:150px;overflow:auto;white-space:pre-wrap;color:#a1a1aa;font-size:12px}' +
       '.log b{color:#f4f4f5;font-weight:600}.hint{color:#71717a;font-size:11px}' +
-      '</style><div class="p" id="p"><div class="bar" id="bar" title="Drag to move"><span>⠿ Flows · drag to move</span><button id="min" title="Hide or show">–</button></div><div class="row"><input id="box" placeholder="say or type what to do" autocomplete="off"><button id="go">Run</button></div>' +
+      '</style><div class="p" id="p"><div class="bar" id="bar" title="Drag to move"><span id="title">⠿ Flows · drag to move</span><span><button id="mode" hidden title="Switch between talking to Claude and typing exact commands">use commands</button><button id="min" title="Hide or show">–</button></span></div><div class="row"><input id="box" placeholder="say or type what to do" autocomplete="off"><button id="mic" title="Talk (Alt+R). Chrome sends the audio to Google to turn it into words.">🎙</button><button id="go">Send</button></div>' +
       '<div class="log" id="log"></div><div class="hint" id="hint">Alt+T type · Enter runs what is in the box · Esc skips</div></div>';
     document.documentElement.appendChild(host);
     const $ = (id) => root.getElementById(id);
-    const [box, log, hint, go] = ['box', 'log', 'hint', 'go'].map($);
+    const [box, log, hint, go, mode, mic, title] = ['box', 'log', 'hint', 'go', 'mode', 'mic', 'title'].map($);
+    // With --claude, what you type goes to a Claude that drives this window, and its reply comes back here.
+    let viaClaude = true;
+    const HINT = () => (window.flowsClaude && viaClaude ? 'Talking to Claude: type or press the mic (Alt+R). Enter sends.' : 'Alt+T type · Enter runs what is in the box · Esc skips');
+    const label = () => {
+      const claude = !!window.flowsClaude;
+      mode.hidden = !claude;
+      mode.textContent = viaClaude ? 'use commands' : 'use Claude';
+      title.textContent = claude ? (viaClaude ? '⠿ Flows · talking to Claude' : '⠿ Flows · exact commands') : '⠿ Flows · drag to move';
+      box.placeholder = claude && viaClaude ? 'tell Claude what to do' : 'say or type what to do';
+      hint.textContent = HINT();
+    };
+    mode.onclick = () => { viaClaude = !viaClaude; label(); box.focus(); };
     // Movable: drag the bar anywhere; the place (and whether it is folded) is kept as the page changes.
     const [panel, bar, min] = ['p', 'bar', 'min'].map($);
     const place = (x, y) => { const r = panel.getBoundingClientRect(); host.style.left = Math.max(0, Math.min(x, innerWidth - r.width)) + 'px'; host.style.top = Math.max(0, Math.min(y, innerHeight - 30)) + 'px'; host.style.right = host.style.bottom = 'auto'; };
@@ -43,12 +55,12 @@ export const PILL = String.raw`(() => {
       for (const note of result.notes) say(note);
       if (result.ran) { heard = null; box.value = ''; sync(); return; }
       heard = said; box.value = result.commands.join('; ');
-      say(result.commands.length ? 'I understood' + (result.confident ? '' : ' (not sure)') + ': fix it if wrong, Enter to run' : "I didn't understand. Write it as commands (click Sign in; fill Email with a@b.c)");
+      say(result.commands.length ? 'I understood' + (result.confident ? '' : ' (not sure)') + ': fix it if wrong, Enter to run' : "I didn't understand. Write it as commands (click Sign in; fill Email with a@b.c)" + (window.flowsClaude ? ' or switch to Claude (top right).' : ''));
     };
     // A value Flows needs and does not have: a masked box, answered here, never typed to the assistant.
-    window.__flowsAsk = (label) => new Promise((done) => {
-      box.type = 'password'; box.placeholder = label; box.value = ''; box.focus(); hint.textContent = 'Type the value for ' + label + ' here. Enter to use it, Esc to cancel.';
-      const finish = (value) => { box.removeEventListener('keydown', onKey, true); box.type = 'text'; box.placeholder = 'say or type what to do'; box.value = ''; hint.textContent = 'Alt+T type · Enter runs what is in the box · Esc skips'; done(value); };
+    window.__flowsAsk = (what) => new Promise((done) => {
+      box.type = 'password'; box.placeholder = what; box.value = ''; box.focus(); hint.textContent = 'Type the value for ' + what + ' here. Enter to use it, Esc to cancel.';
+      const finish = (value) => { box.removeEventListener('keydown', onKey, true); box.type = 'text'; box.value = ''; label(); done(value); };
       const onKey = (e) => { if (e.key === 'Enter') { e.stopPropagation(); e.preventDefault(); finish(box.value); } else if (e.key === 'Escape') { e.stopPropagation(); finish(null); } };
       box.addEventListener('keydown', onKey, true);
     });
@@ -61,6 +73,10 @@ export const PILL = String.raw`(() => {
           say('› ' + (text || '(skipped)'), true);
           await window.flowsRun(was, text);
           await sync();
+        } else if (text !== '' && window.flowsClaude && viaClaude) {
+          say('› ' + text, true); box.value = ''; hint.textContent = 'Claude is working…';
+          say('Claude: ' + await window.flowsClaude(text), true);
+          label();
         } else if (text !== '') {
           say('› ' + text, true);
           review(text, await window.flowsHear(text));
@@ -70,10 +86,26 @@ export const PILL = String.raw`(() => {
     go.onclick = submit;
     box.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') submit(); if (e.key === 'Escape') { if (heard !== null) { box.value = ''; submit(); } else box.blur(); } };
     for (const type of ['keyup', 'keypress']) box.addEventListener(type, (e) => e.stopPropagation());
-    addEventListener('keydown', (e) => { if (e.altKey && e.code === 'KeyT') { e.preventDefault(); box.focus(); } }, true);
-    const sync = async () => { const all = window.flowsLog ? await window.flowsLog() : []; log.textContent = ''; for (const [text, bold] of all.slice(-30)) say(text, bold, true); if (all.length === 0) say('Flows is ready. Talk (Alt+R) or type.'); };
-    setTimeout(sync, 0);
-    window.flowsSync = sync;
+    // Talking: the browser's own speech input. Chrome sends the audio to Google to turn it into words, so it says so.
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+    const listen = () => {
+      if (recognition) { recognition.stop(); return; }
+      if (!Recognition) { say('This browser has no speech input. Use your computer dictation in the box instead.'); return; }
+      recognition = new Recognition();
+      recognition.interimResults = true; recognition.continuous = false; recognition.lang = navigator.language || 'en-US';
+      let final = '';
+      recognition.onstart = () => { mic.classList.add('on'); box.value = ''; hint.textContent = 'Listening… (Chrome sends the audio to Google to turn it into words)'; };
+      recognition.onresult = (e) => { final = ''; let interim = ''; for (const r of e.results) (r.isFinal ? (final += r[0].transcript) : (interim += r[0].transcript)); box.value = (final + interim).trim(); };
+      recognition.onerror = (e) => say(e.error === 'not-allowed' ? 'The microphone is blocked here: allow it in the address bar, or use your computer dictation in the box.' : 'Speech input did not work in this window (' + e.error + '). Use your computer dictation in the box instead.');
+      recognition.onend = () => { mic.classList.remove('on'); recognition = null; label(); if (final.trim() !== '') { box.value = final.trim(); submit(); } };
+      recognition.start();
+    };
+    mic.onclick = listen;
+    addEventListener('keydown', (e) => { if (e.altKey && e.code === 'KeyT') { e.preventDefault(); box.focus(); } if (e.altKey && e.code === 'KeyR') { e.preventDefault(); listen(); } }, true);
+    const sync = async () => { const all = window.flowsLog ? await window.flowsLog() : []; log.textContent = ''; for (const [text, bold] of all.slice(-30)) say(text, bold, true); if (all.length === 0) say(window.flowsClaude && viaClaude ? 'Ready. Tell Claude what to do: type, or press the mic.' : 'Flows is ready. Type what to do (Alt+T).'); };
+    window.__flowsSync = () => { label(); return sync(); }; // Flows calls this when it did something, so you watch it happen
+    setTimeout(window.__flowsSync, 0);
   };
   if (document.documentElement) start(); else document.addEventListener('DOMContentLoaded', start);
 })();`;

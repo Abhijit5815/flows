@@ -27,7 +27,7 @@ const USAGE = `usage: flows <command> [--project <dir>]
   repo add <path> --role web|api           register a repo folder (repo list shows them)
   scan                                     find the flows in each repo's code
   show flows [--json]                      the flows found, each step with the code behind it
-  agent <url> [--as <name>] [--auto] [--speak]  open the app and tell it what to do, in your own words (typed or
+  agent <url> [--as <name>] [--auto] [--speak] [--claude]  open the app and tell it what to do, in your own words (typed or
                                            spoken); "save <name>" adds it to the regression suite as a Playwright test
   setup                                    connect this folder's Claude (terminal or desktop) to Flows: one command, once
   mcp                                      let Claude (terminal or desktop) drive the agent as tools; you talk to Claude
@@ -65,6 +65,7 @@ const parsed = (() => {
     auto: { type: 'boolean', default: false },
     show: { type: 'boolean', default: false },
     speak: { type: 'boolean', default: false },
+    claude: { type: 'boolean', default: false },
     changed: { type: 'boolean', default: false },
     flow: { type: 'string' },
     'base-url': { type: 'string' },
@@ -291,7 +292,7 @@ async function run(): Promise<void> {
     }
     case 'agent':
       if (!sub) throw new FlowsError('usage: flows agent <url> [--as <name>] [--auto]');
-      return await runAgent(setUp(), sub, { as: loginName(), auto: values.auto, speak: values.speak });
+      return await runAgent(setUp(), sub, { as: loginName(), auto: values.auto, speak: values.speak, claude: values.claude });
     case 'setup': {
       // The one command to get going: Claude in this folder can now drive Flows. (Same as: claude mcp add flows -- node <this> mcp)
       const add = ['mcp', 'add', 'flows', '--', process.execPath, import.meta.filename, 'mcp', '--project', root];

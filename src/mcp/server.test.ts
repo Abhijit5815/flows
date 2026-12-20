@@ -7,7 +7,8 @@ import { PassThrough } from 'node:stream';
 import { startDemo } from '../../poc/demo-app.ts';
 import { browserSkip } from '../shared/testing/browser.ts';
 import { tempProject } from '../shared/testing/project.ts';
-import { serve } from './server.ts';
+import { openSession } from '../agent/session.ts';
+import { serve, serveHttp } from './server.ts';
 
 // A client the way Claude is one: newline-delimited JSON-RPC over the server's pipes.
 function client() {
@@ -40,7 +41,7 @@ test('Claude can list the tools and drive a session in plain sentences', { skip:
     const init = await c.call('initialize', { protocolVersion: '2025-03-26' });
     assert.equal(init.result.serverInfo.name, 'flows');
     const listed = await c.call('tools/list');
-    assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name), ['start', 'do', 'look', 'save', 'heal', 'gaps', 'end']);
+    assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name), ['start', 'do', 'look', 'save', 'heal', 'logins', 'gaps', 'end']);
 
     assert.match((await c.tool('do', { commands: ['open /x'] })).content[0]?.text ?? '', /No browser is open/);
     const started = (await c.tool('start', { url: `${demo.url}/products` })).content[0]?.text ?? '';
@@ -71,6 +72,31 @@ test('Claude can list the tools and drive a session in plain sentences', { skip:
   } finally {
     c.input.end();
     await done;
+    demo.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the HTTP side (for the Claude Flows starts itself) needs the token and drives the window it was given', { skip: browserSkip !== false && browserSkip, timeout: 120_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'flows-mcp-'));
+  const demo = await startDemo(4196);
+  const project = tempProject(root);
+  const session = await openSession(project, `${demo.url}/products`, { headless: true, log: () => undefined });
+  const http = await serveHttp(project, session, 'tok');
+  const post = (body: unknown, token = 'tok') => fetch(http.url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'wrong')).status, 401);
+    assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
+    const listed = (await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()) as { result: { tools: unknown[] } };
+    assert.equal(listed.result.tools.length, 8);
+    const call = async (name: string, args: unknown) => ((await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } })).json()) as { result: { content: { text: string }[] } }).result.content[0]?.text ?? '';
+    assert.match(await call('do', { commands: ['click Add to cart within Desk lamp'] }), /Clicked Add to cart on "Desk lamp"/);
+    assert.match(await call('start', { url: 'http://example.org/' }), /This window is on/);
+    assert.match(await call('end', {}), /stays open for you/);
+    assert.ok(session.steps.length >= 2); // the window it drives is the one it was given
+  } finally {
+    http.close();
+    await session.end();
     demo.close();
     rmSync(root, { recursive: true, force: true });
   }

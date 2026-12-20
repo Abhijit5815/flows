@@ -19,12 +19,21 @@ export type Step =
   | { do: 'waitText'; text: string }
   | { do: 'fill'; how: How; text: string; value: string; secret: boolean; key?: string; gen?: Gen }
   | { do: 'click'; how: How; text: string; within?: string; first?: boolean; calls?: Call[] }
-  | { do: 'expectText'; text: string }
+  | { do: 'scroll'; dir?: 'down' | 'up' | 'top' | 'bottom'; px?: number; to?: string }
+  | { do: 'hover'; how: How; text: string }
+  | { do: 'press'; key: string }
+  | { do: 'select'; how: How; text: string; value: string }
+  | { do: 'check'; how: How; text: string; on: boolean }
+  | { do: 'expectText'; text: string; auto?: boolean }
+  | { do: 'expectGone'; text: string }
+  | { do: 'expectField'; how: How; text: string; value?: string; state?: 'checked' | 'unchecked' | 'selected' }
   | { do: 'expectUrl'; path: string };
 
 export type Command = { kind: 'step'; step: Step; url?: string } | { kind: 'save' | 'undo' | 'show' | 'look' | 'quit'; arg: string };
 
 const unquote = (text: string) => text.trim().replace(/^(["'])(.*)\1$/, '$2');
+// A key press ("press Enter"), as opposed to "press Sign in", which is a click.
+const KEYS = /^(?:enter|escape|esc|tab|backspace|delete|space|home|end|pageup|pagedown|arrow(?:up|down|left|right)|f\d{1,2}|(?:control|shift|alt|meta)\+\S+)$/i;
 const DURATION = /^(?:for\s+)?(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|seconds?)?$/i;
 
 // One line to one command, or undefined when it is not one.
@@ -63,10 +72,32 @@ export function parseCommand(line: string, origin?: string): Command | undefined
       if (made !== undefined && !KINDS.includes(made)) return undefined;
       return { kind: 'step', step: { do: 'fill', how: 'label', text: unquote(parts[1] ?? ''), value, secret: false, ...(made === undefined ? {} : { gen: { kind: made } }) } };
     }
+    case 'scroll': {
+      const word = rest.trim().toLowerCase().replace(/^(?:the )?page\s*/, '');
+      const to = /^to\s+(?:the\s+)?(.+)$/i.exec(rest.trim());
+      if (to !== null && !/^(top|bottom)( of the page)?$/i.test(to[1] ?? '')) return { kind: 'step', step: { do: 'scroll', to: unquote(to[1] ?? '') } };
+      const dir = /^(?:to\s+(?:the\s+)?)?(top|bottom)/.exec(word)?.[1] ?? (/^(down|up)\b/.exec(word)?.[1] || (word === '' || /^\d/.test(word) ? 'down' : undefined));
+      if (dir === undefined) return undefined;
+      const px = /(\d{2,5})\s*(?:px)?$/.exec(word)?.[1];
+      return { kind: 'step', step: { do: 'scroll', dir: dir as 'down' | 'up' | 'top' | 'bottom', ...(px === undefined ? {} : { px: Number(px) }) } };
+    }
+    case 'hover': {
+      const target = rest.replace(/^(?:over|on)\s+/i, '');
+      return target === '' ? undefined : { kind: 'step', step: { do: 'hover', how: 'button', text: unquote(target) } };
+    }
+    case 'select': {
+      const parts = /^(.+?)\s+(?:in|from|for|on)\s+(.+)$/s.exec(rest);
+      return parts === null ? undefined : { kind: 'step', step: { do: 'select', how: 'label', text: unquote(parts[2] ?? ''), value: unquote(parts[1] ?? '') } };
+    }
+    case 'check':
+    case 'uncheck':
+      return rest === '' ? undefined : { kind: 'step', step: { do: 'check', how: 'label', text: unquote(rest), on: verb.toLowerCase() === 'check' } };
     case 'click':
     case 'press':
     case 'tap':
     {
+      const key = KEYS.exec(rest.trim());
+      if (verb.toLowerCase() === 'press' && key !== null) return { kind: 'step', step: { do: 'press', key: rest.trim().replace(/^esc$/i, 'Escape').replace(/^(\w)/, (c) => c.toUpperCase()).replace(/^Pageup$/i, 'PageUp').replace(/^Pagedown$/i, 'PageDown') } };
       // "click Add to cart within Desk lamp": the one in the row, card or section that mentions Desk lamp.
       const [target, within] = rest.split(/\s+within\s+/i);
       return target === undefined || target === '' ? undefined : { kind: 'step', step: { do: 'click', how: 'button', text: unquote(target), ...(within === undefined ? {} : { within: unquote(within) }) } };
@@ -74,6 +105,8 @@ export function parseCommand(line: string, origin?: string): Command | undefined
     case 'expect':
     case 'see':
     case 'assert': {
+      const gone = /^(?:no|not|gone|hidden)\s+(\S.*)$/i.exec(rest);
+      if (gone !== null) return { kind: 'step', step: { do: 'expectGone', text: unquote(gone[1] ?? '') } };
       const url = /^url\s+(\S.*)$/i.exec(rest);
       return url !== null ? { kind: 'step', step: { do: 'expectUrl', path: unquote(url[1] ?? '') } } : rest === '' ? undefined : { kind: 'step', step: { do: 'expectText', text: unquote(rest) } };
     }
@@ -143,6 +176,21 @@ export const settle = async (page: Page): Promise<void> => {
   await page.waitForLoadState('networkidle', { timeout: 2_000 }).catch(() => undefined);
 };
 
+const WHEEL = { down: 700, up: -700, top: -100_000, bottom: 100_000 };
+const wheelOf = (step: { dir?: keyof typeof WHEEL; px?: number }): number => (step.px === undefined ? WHEEL[step.dir ?? 'down'] : step.dir === 'up' ? -step.px : step.px);
+// The page's main heading, if it has a short one: a check that it is the page the person meant.
+const headingOf = async (page: Page): Promise<string | undefined> => {
+  const text = await page.locator('h1:visible, h2:visible').first().innerText({ timeout: 1_500 }).catch(() => '');
+  const line = text.trim().replace(/\s+/g, ' ');
+  return line.length >= 3 && line.length <= 80 ? line : undefined;
+};
+
+const stateOf = async (locator: Locator, how: How): Promise<'checked' | 'unchecked' | 'selected' | undefined> => {
+  if (how === 'radio' || how === 'checkbox' || how === 'switch') return locator.isChecked({ timeout: 1_000 }).then((on) => (on ? 'checked' : 'unchecked'), () => undefined);
+  if (how === 'tab') return (await locator.getAttribute('aria-selected', { timeout: 1_000 }).catch(() => null)) === 'true' ? 'selected' : undefined;
+  return undefined;
+};
+
 // Does one step in the page. Returns what to record (the way it was found is filled in) and the path the page ended
 // on, so a click that moved the person to another page records that page as an expectation.
 // `ask` is how a value that is not known yet is requested from the person (a masked box in the browser).
@@ -204,7 +252,56 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
       // a click that goes nowhere (add to cart) pays it every time.
       if (sent || how === 'link') await page.waitForURL((url) => url.pathname !== before, { timeout: sent ? 1_500 : 600 }).catch(() => undefined);
       const after = new URL(page.url()).pathname;
-      return [{ ...step, ...(full === undefined ? {} : { text: full }), how, ...(first ? { first: true } : {}) }, ...(after === before ? [] : [{ do: 'expectUrl' as const, path: after }])];
+      // Choosing a radio, ticking a box, flipping a switch or opening a tab: the new state is checked too.
+      const state = after !== before ? undefined : await stateOf(locator, how);
+      // A page the click led to is checked twice, without being asked: its address, and its main heading.
+      const heading = after === before ? undefined : await headingOf(page);
+      return [{ ...step, ...(full === undefined ? {} : { text: full }), how, ...(first ? { first: true } : {}) }, ...(after === before ? [] : [{ do: 'expectUrl' as const, path: after }]), ...(heading === undefined ? [] : [{ do: 'expectText' as const, text: heading, auto: true }]), ...(state === undefined ? [] : [{ do: 'expectField' as const, how, text: full ?? step.text, state }])];
+    }
+    case 'scroll': {
+      if (step.to !== undefined) await page.getByText(step.to).first().scrollIntoViewIfNeeded({ timeout: 5_000 });
+      else {
+        // The wheel over the middle of the window: scrolls the page, or whatever list is under it.
+        const { width, height } = page.viewportSize() ?? { width: 1280, height: 720 };
+        await page.mouse.move(width / 2, height / 2);
+        await page.mouse.wheel(0, wheelOf(step));
+      }
+      await page.waitForTimeout(400); // lazy-loaded content
+      await settle(page);
+      return [step];
+    }
+    case 'hover': {
+      const { how, locator } = await find(page, CLICKABLE, step.text, true);
+      await locator.hover();
+      await page.waitForTimeout(300);
+      return [{ ...step, how }];
+    }
+    case 'press':
+      await page.keyboard.press(step.key);
+      await settle(page);
+      return [step];
+    case 'select': {
+      const { how, locator } = await find(page, FIELD, step.text);
+      await locator.selectOption({ label: step.value }).catch(() => locator.selectOption(step.value));
+      // What was chosen is itself a checkpoint: the test fails if the control does not end up holding it.
+      return [{ ...step, how }, { do: 'expectField' as const, how, text: step.text, value: await locator.inputValue() }];
+    }
+    case 'check': {
+      const { how, locator } = await find(page, ['label', 'checkbox', 'switch', 'radio'], step.text);
+      await (step.on ? locator.check() : locator.uncheck());
+      return [{ ...step, how }, { do: 'expectField' as const, how, text: step.text, state: step.on ? ('checked' as const) : ('unchecked' as const) }];
+    }
+    case 'expectGone':
+      await page.getByText(step.text).first().waitFor({ state: 'hidden', timeout: 5_000 });
+      return [step];
+    case 'expectField': {
+      const { locator } = await find(page, [step.how], step.text);
+      for (let waited = 0; ; waited += 200) {
+        const [value, state] = await Promise.all([step.value === undefined ? undefined : locator.inputValue().catch(() => undefined), step.state === undefined ? undefined : stateOf(locator, step.how)]);
+        if ((step.value === undefined || value === step.value) && (step.state === undefined || state === step.state || (step.state === 'selected' && state === 'selected'))) return [step];
+        if (waited >= 3_000) throw new FlowsError(step.value !== undefined ? `${step.text} holds "${value ?? ''}", not "${step.value}"` : `${step.text} is ${state ?? 'not in that state'}, not ${step.state}`);
+        await page.waitForTimeout(200);
+      }
     }
     case 'expectText':
       await page.getByText(step.text).first().waitFor({ timeout: 5_000 });
@@ -242,6 +339,20 @@ export function lineOf(step: Step, relative = false): string {
       return `await ${CODE[step.how](step.text)}.fill(${step.gen ? `generated.${step.gen.kind}` : step.secret ? `process.env.${keyOf(step)} ?? ''` : q(step.value)});`;
     case 'click':
       return `await ${step.within === undefined ? CODE[step.how](step.text) : CODE[step.how](step.text).replace(/^page\./, `page.locator(${q(SCOPE)}).filter({ hasText: ${q(step.within)} }).last().`)}${step.first === true ? '.first()' : ''}.click();`;
+    case 'scroll':
+      return step.to !== undefined ? `await page.getByText(${q(step.to)}).first().scrollIntoViewIfNeeded();` : `await page.mouse.move(640, 360); await page.mouse.wheel(0, ${wheelOf(step)}); await page.waitForTimeout(400);`;
+    case 'hover':
+      return `await ${CODE[step.how](step.text)}.hover();`;
+    case 'press':
+      return `await page.keyboard.press(${q(step.key)});`;
+    case 'select':
+      return `await ${CODE[step.how](step.text)}.selectOption({ label: ${q(step.value)} });`;
+    case 'check':
+      return `await ${CODE[step.how](step.text)}.${step.on ? 'check' : 'uncheck'}();`;
+    case 'expectGone':
+      return `await expect(page.getByText(${q(step.text)}).first()).toBeHidden();`;
+    case 'expectField':
+      return `await expect(${CODE[step.how](step.text)})${step.value !== undefined ? `.toHaveValue(${q(step.value)})` : step.state === 'unchecked' ? '.not.toBeChecked()' : step.state === 'selected' ? `.toHaveAttribute('aria-selected', 'true')` : '.toBeChecked()'};`;
     case 'expectText':
       return `await expect(page.getByText(${q(step.text)}).first()).toBeVisible();`;
     case 'expectUrl':
@@ -266,8 +377,22 @@ export function plain(step: Step): string {
       return step.gen ? `Typed made-up ${step.gen.kind === 'text' ? 'text' : `${'aeiou'.includes(step.gen.kind[0] ?? '') ? 'an' : 'a'} ${step.gen.kind}`} into ${step.text}` : step.secret ? `Typed a saved value into ${step.text}` : `Typed "${step.value}" into ${step.text}`;
     case 'click':
       return `Clicked ${step.text}${step.within === undefined ? '' : ` on "${step.within}"`}${step.first === true ? ' (the first of several)' : ''}`;
+    case 'scroll':
+      return step.to !== undefined ? `Scrolled to "${step.to}"` : `Scrolled ${step.dir === 'top' ? 'to the top' : step.dir === 'bottom' ? 'to the bottom' : (step.dir ?? 'down')}`;
+    case 'hover':
+      return `Moved the mouse over ${step.text}`;
+    case 'press':
+      return `Pressed ${step.key}`;
+    case 'select':
+      return `Chose "${step.value}" in ${step.text}`;
+    case 'check':
+      return `${step.on ? 'Ticked' : 'Unticked'} ${step.text}`;
+    case 'expectGone':
+      return `Checked that "${step.text}" is not shown`;
+    case 'expectField':
+      return step.value !== undefined ? `Checked that ${step.text} holds "${step.value}"` : `Checked that ${step.text} is ${step.state === 'unchecked' ? 'not ticked' : step.state === 'selected' ? 'selected' : 'ticked'}`;
     case 'expectText':
-      return `Checked that "${step.text}" shows`;
+      return step.auto === true ? `Checked the page heading "${step.text}"` : `Checked that "${step.text}" shows`;
     case 'expectUrl':
       return `Landed on ${step.path}`;
   }

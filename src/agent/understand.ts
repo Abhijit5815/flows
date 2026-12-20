@@ -91,7 +91,7 @@ export function ground(spoken: string, names: readonly string[]): { text: string
 
 const LEAD = /^(?:(?:okay|ok|so|um+|uh+|er|and|then|now|alright|all right|also|just|actually|yeah|well|next|first|finally|after that|please)\b[\s,]*)+/i;
 const POLITE = /^(?:(?:can|could|would|will) you(?: please)?|i (?:want|need|'d like|would like) you to|let'?s|you should|go ahead and|i want to|i'd like to)\s+/i;
-const FIELD_NOUN = /\s+(?:field|box|input|bar|area|text ?box|text ?field)$/i;
+const FIELD_NOUN = /\s+(?:field|box|input|bar|area|text ?box|text ?field|drop ?-?down(?: menu| list)?|select(?:or)?|picker|menu)$/i;
 const CLICK_NOUN = /\s+(?:button|link|tab|icon|option|checkbox|menu|item)$/i;
 const VERB = '(?:click|press|type|enter|put|fill|wait|open|go|check|make sure|verify|hit|tap|select|choose|save|add|navigate|visit|expect|undo|show)';
 
@@ -170,6 +170,18 @@ function readClause(raw: string, page: Snapshot): Read {
     return { command: `fill ${field.text} with `, confident: false }; // no value was said: the person completes it
   }
 
+  // Moving around a page the way a person does: any of the ways people ask to scroll, and how far.
+  const scrolling = /^(?:please\s+)?(?:scroll|swipe|page (?:down|up)|(?:go|move|come|head|take me|bring me|look|keep going|slide|jump|skip)\s+(?:a bit\s+|a little\s+|further\s+|way\s+|all the way\s+|back\s+)?(?:down|up|lower|higher|to the (?:top|bottom|end))|(?:see|show me|let me see|reveal) (?:more|what'?s (?:below|above)|the rest)|further (?:down|up)|lower|higher)\b/i.test(c);
+  if (scrolling) {
+    const to = /\bto\s+(?!(?:the\s+)?(?:top|bottom|end)\b)(?:the\s+)?(.+?)$/i.exec(c);
+    if (to !== null) return { command: `scroll to ${tidy(to[1] ?? '')}`, confident: true };
+    const edge = /\b(?:all the way|the very|to the|bottom of|end of|top of)\b.*\b(top|bottom|end)\b|\b(?:the )?(top|bottom|end)(?: of (?:the )?page)?$/i.exec(c);
+    if (edge !== null) return { command: `scroll ${/top/i.test(edge[0]) ? 'top' : 'bottom'}`, confident: true };
+    const up = /\b(up|higher|back up|above)\b/i.test(c);
+    const amount = /\b(a bit|a little|slightly|a tad|bit|little|tiny|just)\b/i.test(c) ? 300 : /\b(a lot|far|way|much|lots|a long way|all|entire|whole)\b/i.test(c) ? 1600 : undefined;
+    return { command: `scroll ${up ? 'up' : 'down'}${amount === undefined ? '' : ` ${amount}`}`, confident: true };
+  }
+
   const go = /^(?:go|navigate|head|jump|browse|take me|open|visit|load|launch|pull up|bring up|goto)\b(?: me)?(?: back)?(?: over)?(?: to)?\s+(.+)$/i.exec(c);
   if (go !== null) {
     const target = tidy((go[1] ?? '').replace(/^(?:the\s+|this\s+|that\s+)+/i, '').replace(/^(?:url|link|site|address|website)\s+/i, ''));
@@ -186,6 +198,44 @@ function readClause(raw: string, page: Snapshot): Read {
     return { command: `open /${place.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, confident: false }; // a guess at the path
   }
 
+  const key = /^(?:press|hit)\s+(?:the\s+)?(enter|return|escape|esc|tab|space(?:bar)?|backspace|delete|page ?up|page ?down|home|end|arrow ?(?:up|down|left|right)|(?:up|down|left|right) arrow)(?:\s+key)?$/i.exec(c);
+  if (key !== null) {
+    const name = (key[1] ?? '').toLowerCase().replace(/\s+/g, '');
+    const arrow = /^(up|down|left|right)arrow$/.exec(name)?.[1];
+    const names: Record<string, string> = { return: 'Enter', enter: 'Enter', esc: 'Escape', escape: 'Escape', tab: 'Tab', space: 'Space', spacebar: 'Space', backspace: 'Backspace', delete: 'Delete', pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End' };
+    return { command: `press ${arrow !== undefined ? `Arrow${arrow[0]?.toUpperCase()}${arrow.slice(1)}` : /^arrow/.test(name) ? `Arrow${name[5]?.toUpperCase()}${name.slice(6)}` : (names[name] ?? name)}`, confident: true };
+  }
+  const hover = /^(?:hover|mouse over|move (?:the )?mouse (?:to|over))(?:\s+(?:over|on))?\s+(?:the\s+)?(.+)$/i.exec(c);
+  if (hover !== null) {
+    const target = ground(tidy((hover[1] ?? '').replace(CLICK_NOUN, '')), page.clickables);
+    return { command: `hover ${target.text}`, confident: target.how !== 'unknown' };
+  }
+  const choose = /^(?:select|choose|pick|set)\s+(?:the\s+)?(.+?)\s+(?:in|from|for|on)\s+(?:the\s+)?(.+)$/i.exec(c);
+  if (choose !== null) {
+    const field = ground(tidy((choose[2] ?? '').replace(FIELD_NOUN, '')), page.fields);
+    if (field.how !== 'unknown') return { command: `select ${tidy(choose[1] ?? '')} in ${field.text}`, confident: true };
+  }
+  const tick = /^(tick|untick|uncheck|check|switch on|switch off|turn on|turn off)\s+(?:the\s+)?(.+?)(?:\s+(?:box|checkbox|toggle|switch))?$/i.exec(c);
+  if (tick !== null) {
+    const field = ground(tidy(tick[2] ?? ''), page.fields);
+    if (field.how !== 'unknown') return { command: `${/^(?:tick|check|switch on|turn on)$/i.test(tick[1] ?? '') ? 'check' : 'uncheck'} ${field.text}`, confident: true };
+  }
+
+  // "click the radio box for small", "pick the express option", "turn on the newsletter switch": the control, by its name.
+  const control = /^(?:click|select|choose|pick|tick|check|press|hit|tap|toggle|turn on|switch on)\s+(?:on\s+)?(?:the\s+)?(?:radio(?:\s+(?:button|box))?|check\s?box|tick\s?box|option|toggle|switch)(?:\s+(?:for|of|called|named|labell?ed|saying|that says))?\s+(.+)$/i.exec(c);
+  if (control !== null) {
+    const name = tidy(control[1] ?? '');
+    const button = ground(name, page.clickables);
+    if (button.how !== 'unknown') return { command: `click ${button.text}`, confident: true };
+    const field = ground(name, page.fields);
+    return { command: `check ${field.text}`, confident: field.how !== 'unknown' };
+  }
+  // "change size to large", "set the country to india", "pick large from the dropdown for size"
+  const change = /^(?:change|set|switch|make)\s+(?:the\s+)?(.+?)\s+(?:to|as|=)\s+(.+)$/i.exec(c);
+  if (change !== null) {
+    const field = ground(tidy((change[1] ?? '').replace(FIELD_NOUN, '')), page.fields);
+    if (field.how !== 'unknown') return { command: `select ${tidy(change[2] ?? '')} in ${field.text}`, confident: true };
+  }
   const click = /^(?:click|press|hit|tap|push|select|choose|pick|check|toggle)(?: on)?\s+(?:the\s+)?(.+)$/i.exec(c);
   if (click !== null) {
     // "add to cart on the desk lamp": the control, then the thing it belongs to.

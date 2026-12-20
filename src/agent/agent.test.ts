@@ -222,3 +222,120 @@ test('two different values for one field name get their own keys, and the saved 
     rmSync(project.root, { recursive: true, force: true });
   }
 });
+
+test('what Flows does for Claude shows up live in the pill, not only what is typed there', { skip: browserSkip !== false && browserSkip }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(page('<button>Go</button>')));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const project = tempProject(mkdtempSync(join(tmpdir(), 'flows-agent-')));
+  const { openSession } = await import('./session.ts');
+  const session = await openSession(project, `http://127.0.0.1:${(server.address() as { port: number }).port}/`, { headless: true, log: () => undefined });
+  try {
+    await session.execute(['click Go']);
+    const shown = (await session.page.evaluate(() => (window as unknown as { flowsLog: () => Promise<[string, boolean][]> }).flowsLog())).map(([text]) => text);
+    assert.ok(shown.includes('Clicked Go.'), shown.join(' | '));
+  } finally {
+    await session.end();
+    server.close();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test('a person moves around a page: scroll, hover, press, select, tick, and checks that something is gone', { skip: browserSkip !== false && browserSkip }, async () => {
+  const html = `<style>body{margin:0}.tall{height:3000px}</style><h1>Shop</h1><button onmouseover="document.title='hovered'">Menu</button>
+    <label for="size">Size</label><select id="size"><option>Small</option><option>Large</option></select><label><input type="checkbox"> Remember me</label>
+    <input aria-label="Search" onkeydown="if(event.key==='Enter')document.title='entered'"><p id="gone">Loading…</p><div class="tall">tall</div><p id="end">The end</p>
+    <script>setTimeout(()=>document.getElementById('gone').remove(),300)</script>`;
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(html));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext({ viewport: { width: 800, height: 500 } })).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    const run = async (line: string) => {
+      const command = parseCommand(line, origin);
+      assert.equal(command?.kind, 'step', line);
+      return perform(page, (command as { step: Step }).step, origin);
+    };
+    await run('scroll down');
+    assert.ok((await page.evaluate(() => window.scrollY)) > 300);
+    await run('scroll to the top');
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+    await run('scroll to The end');
+    assert.ok((await page.evaluate(() => window.scrollY)) > 300);
+    await run('scroll up');
+    await run('hover Menu');
+    assert.equal(await page.title(), 'hovered');
+    await run('select Large in Size');
+    assert.equal(await page.getByLabel('Size').inputValue(), 'Large');
+    await run('check Remember me');
+    assert.equal(await page.getByLabel('Remember me').isChecked(), true);
+    await run('uncheck Remember me');
+    assert.equal(await page.getByLabel('Remember me').isChecked(), false);
+    await page.getByLabel('Search').focus();
+    await run('press Enter');
+    assert.equal(await page.title(), 'entered');
+    await run('expect no Loading…');
+    assert.match(lineOf((await run('scroll down'))[0] as Step), /mouse\.wheel\(0, 700\)/);
+    assert.equal(lineOf({ do: 'select', how: 'label', text: 'Size', value: 'Large' }), 'await page.getByLabel("Size", { exact: true }).selectOption({ label: "Large" });');
+    assert.equal(lineOf({ do: 'expectGone', text: 'x' }), 'await expect(page.getByText("x").first()).toBeHidden();');
+    assert.equal((parseCommand('press Sign in') as { step: Step }).step.do, 'click'); // a button, not a key
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
+test('landing on a page by a click checks its address and its main heading without being asked', { skip: browserSkip !== false && browserSkip }, async () => {
+  const server = createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(req.url === '/next' ? '<h1>Next page</h1>' : '<a href="/next">Go on</a>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    const steps = await perform(page, { do: 'click', how: 'button', text: 'Go on' }, origin);
+    assert.deepEqual(steps.map((step) => step.do), ['click', 'expectUrl', 'expectText']);
+    assert.deepEqual(steps[2], { do: 'expectText', text: 'Next page', auto: true });
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
+test('choosing is a checkpoint: select, tick and radio each add a check of the state they left', { skip: browserSkip !== false && browserSkip }, async () => {
+  const html = `<label for="size">Size</label><select id="size"><option>Small</option><option>Large</option></select>
+    <label><input type="checkbox"> Remember me</label><div role="radio" aria-checked="false" tabindex="0" onclick="this.setAttribute('aria-checked','true')">Express</div>
+    <div role="tab" aria-selected="false" tabindex="0" onclick="this.setAttribute('aria-selected','true')">Details</div>`;
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(html));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin);
+    const lines = async (step: Step) => (await perform(page, step, origin)).map((each) => lineOf(each));
+    assert.deepEqual((await lines({ do: 'select', how: 'label', text: 'Size', value: 'Large' })).slice(1), ['await expect(page.getByLabel("Size", { exact: true })).toHaveValue("Large");']);
+    assert.deepEqual((await lines({ do: 'check', how: 'label', text: 'Remember me', on: true })).slice(1), ['await expect(page.getByLabel("Remember me", { exact: true })).toBeChecked();']);
+    assert.deepEqual((await lines({ do: 'check', how: 'label', text: 'Remember me', on: false })).slice(1), ['await expect(page.getByLabel("Remember me", { exact: true })).not.toBeChecked();']);
+    assert.deepEqual((await lines({ do: 'click', how: 'button', text: 'Express' })).slice(1), ['await expect(page.getByRole(\'radio\', { name: "Express", exact: true })).toBeChecked();']);
+    assert.deepEqual((await lines({ do: 'click', how: 'button', text: 'Details' })).slice(1), ['await expect(page.getByRole(\'tab\', { name: "Details", exact: true })).toHaveAttribute(\'aria-selected\', \'true\');']);
+    // The checkpoint is enforced when replayed: a state that is not there fails.
+    await assert.rejects(perform(page, { do: 'expectField', how: 'label', text: 'Size', value: 'Small' }, origin), /holds "Large", not "Small"/);
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
+test('people ask for controls in their own words and Flows works out which control and how', async () => {
+  const { interpret } = await import('./understand.ts');
+  const page = { fields: ['Size', 'Remember me', 'Country'], clickables: ['Express', 'Standard', 'Add to cart'] };
+  const said = (text: string) => interpret(text, page, []).commands;
+  assert.deepEqual(said('click the radio button for express'), ['click Express']);
+  assert.deepEqual(said('select the standard option'), ['click Standard']);
+  assert.deepEqual(said('tick the remember me box'), ['check Remember me']);
+  assert.deepEqual(said('untick remember me'), ['uncheck Remember me']);
+  assert.deepEqual(said('change size to large'), ['select large in Size']);
+  assert.deepEqual(said('pick india from the country dropdown'), ['select india in Country']);
+});

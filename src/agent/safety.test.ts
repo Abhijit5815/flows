@@ -92,3 +92,14 @@ test('flows.env keeps a value once, never from the environment, and a quote it c
   delete process.env.FLOWS_T_ONE; delete process.env.FLOWS_T_TWO; delete process.env.FLOWS_T_THREE;
   rmSync(p.root, { recursive: true, force: true });
 });
+
+test('test logins come from seed and e2e files, not from a unit test or a real address', async () => {
+  const { knownLogins } = await import('./logins.ts');
+  const p = project();
+  mkdirSync(join(p.root, 'scripts'));
+  mkdirSync(join(p.root, 'src'));
+  writeFileSync(join(p.root, 'scripts', 'seed-personas.ts'), "const a = 'ann@shop.test'; const b = 'bob@shop.test'; const real = 'person@gmail.com';\n");
+  writeFileSync(join(p.root, 'src', 'form.test.ts'), "render('asha@example.test'); render('asha@example.test');\n");
+  assert.deepEqual(knownLogins(p), ['ann@shop.test', 'bob@shop.test']);
+  rmSync(p.root, { recursive: true, force: true });
+});

@@ -196,6 +196,16 @@ const stateOf = async (locator: Locator, how: How): Promise<'checked' | 'uncheck
 // `ask` is how a value that is not known yet is requested from the person (a masked box in the browser).
 export type Ask = (key: string, label: string) => Promise<string | undefined>;
 const made = new WeakMap<Page, Map<Kind, string>>();
+// In a Flows browser (the CURSOR script is there), shows the person where the next action lands before it happens.
+const point = async (page: Page, locator: Locator, text: string, click = false): Promise<void> => {
+  if (!(await page.evaluate(() => '__flowsCursor' in window).catch(() => false))) return;
+  await locator.scrollIntoViewIfNeeded({ timeout: 2_000 }).catch(() => undefined);
+  const box = await locator.boundingBox({ timeout: 2_000 }).catch(() => null);
+  if (box === null) return;
+  const at = [box.x + box.width / 2, box.y + box.height / 2, box, text, click] as const;
+  await page.evaluate(([x, y, edges, label, tap]) => (window as unknown as { __flowsCursor: (...args: unknown[]) => Promise<void> }).__flowsCursor(x, y, edges, label, tap), at).catch(() => undefined);
+};
+
 export async function perform(page: Page, step: Step, origin: string, ask?: Ask): Promise<Step[]> {
   switch (step.do) {
     case 'open':
@@ -221,6 +231,7 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
         made.set(page, once);
         const value = once.get(gen.kind) ?? genValue(gen);
         once.set(gen.kind, value);
+        await point(page, locator, `typing into ${step.text}`);
         await locator.fill(value);
         return [{ ...step, value, how, gen, secret: false }];
       }
@@ -231,6 +242,7 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
       const password = type === 'password';
       // A secret goes only into a field that holds one: a page cannot talk Flows into typing it somewhere visible.
       if (named !== undefined && !password && !SECRET.test(step.text) && type !== 'email' && !IDENTITY.test(step.text)) throw new FlowsError(`${named} is a secret, and "${step.text}" is not a password field`);
+      await point(page, locator, `typing into ${step.text}`);
       await locator.fill(value);
       // Passwords and who-you-log-in-as are never written to the test: it reads them from flows.env when it runs.
       return [{ ...step, value, how, ...(named === undefined ? {} : { key: named }), secret: named !== undefined || password || type === 'email' || IDENTITY.test(step.text) }];
@@ -243,6 +255,7 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
       const note = (request: { resourceType(): string; method(): string }) => void (sent ||= ['fetch', 'xhr'].includes(request.resourceType()) && request.method() !== 'GET');
       page.on('request', note);
       try {
+        await point(page, locator, `clicking ${full ?? step.text}`, true);
         await locator.click();
         await settle(page);
       } finally {
@@ -272,6 +285,7 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
     }
     case 'hover': {
       const { how, locator } = await find(page, CLICKABLE, step.text, true);
+      await point(page, locator, `hovering ${step.text}`);
       await locator.hover();
       await page.waitForTimeout(300);
       return [{ ...step, how }];
@@ -282,12 +296,14 @@ export async function perform(page: Page, step: Step, origin: string, ask?: Ask)
       return [step];
     case 'select': {
       const { how, locator } = await find(page, FIELD, step.text);
+      await point(page, locator, `choosing ${step.value}`, true);
       await locator.selectOption({ label: step.value }).catch(() => locator.selectOption(step.value));
       // What was chosen is itself a checkpoint: the test fails if the control does not end up holding it.
       return [{ ...step, how }, { do: 'expectField' as const, how, text: step.text, value: await locator.inputValue() }];
     }
     case 'check': {
       const { how, locator } = await find(page, ['label', 'checkbox', 'switch', 'radio'], step.text);
+      await point(page, locator, `${step.on ? 'ticking' : 'unticking'} ${step.text}`, true);
       await (step.on ? locator.check() : locator.uncheck());
       return [{ ...step, how }, { do: 'expectField' as const, how, text: step.text, state: step.on ? ('checked' as const) : ('unchecked' as const) }];
     }

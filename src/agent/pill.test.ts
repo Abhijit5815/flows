@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { launchBrowser } from '../live/browser.ts';
 import { browserSkip } from '../shared/testing/browser.ts';
-import { PILL } from './pill.ts';
+import { perform } from './agent.ts';
+import { CURSOR, PILL } from './pill.ts';
 
 test('the pill can be dragged, stays inside the window, and keeps its place when the page changes', { skip: browserSkip !== false && browserSkip, timeout: 60_000 }, async () => {
   const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<p>hi</p>'));
@@ -58,6 +59,28 @@ test('the pill asks for a value in a masked box and hands it only to the caller'
     const cancelled = page.evaluate(() => (window as unknown as { __flowsAsk: (label: string) => Promise<string | null> }).__flowsAsk('Password'));
     await page.keyboard.press('Escape');
     assert.equal(await cancelled, null);
+  } finally {
+    await browser.close();
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+test('the cursor glides to what Flows clicks, and the click still goes through it', { skip: browserSkip !== false && browserSkip, timeout: 60_000 }, async () => {
+  const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<button style="margin:200px 300px" onclick="this.textContent=\'Done\'">Go on</button>'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { browser } = await launchBrowser(undefined, true);
+  try {
+    const context = await browser.newContext();
+    await context.addInitScript(CURSOR);
+    const page = await context.newPage();
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    await page.goto(origin + '/');
+    const box = await page.locator('button').boundingBox();
+    await perform(page, { do: 'click', how: 'button', text: 'Go on' }, origin);
+    assert.equal(await page.locator('button').textContent(), 'Done');
+    const at = await page.evaluate(() => JSON.parse(sessionStorage.getItem('flowsCursor') ?? 'null') as { x: number; y: number });
+    assert.ok(box !== null && Math.abs(at.x - (box.x + box.width / 2)) < 1 && Math.abs(at.y - (box.y + box.height / 2)) < 1, JSON.stringify({ at, box }));
   } finally {
     await browser.close();
     server.close();

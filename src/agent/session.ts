@@ -15,7 +15,7 @@ import { startClaude } from './claude.ts';
 import { speak } from './speak.ts';
 import { keep, loadEnv } from './testdata.ts';
 import { loadRecorded, saveFlow } from './suite.ts';
-import { PILL } from './pill.ts';
+import { CURSOR, PILL } from './pill.ts';
 import { interpret, type Lesson, type Snapshot } from './understand.ts';
 
 // What the page calls its fields and clickable things right now, so "the sine in button" can become "Sign in".
@@ -134,6 +134,7 @@ export async function openSession(project: Project, start: string, opts: { as?: 
     }),
   );
   await context.addInitScript(PILL);
+  await context.addInitScript(CURSOR);
 
   // A value Flows needs and does not have: the person types it into a masked box in the browser. It goes to the page and
   // to flows.env and nowhere else: not to the log, and not to Claude.

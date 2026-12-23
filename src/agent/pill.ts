@@ -109,3 +109,41 @@ export const PILL = String.raw`(() => {
   };
   if (document.documentElement) start(); else document.addEventListener('DOMContentLoaded', start);
 })();`;
+
+// The cursor: shows the person where Flows is about to act. It glides to the element, rings it, says what it is doing
+// there, and ripples on a click. It ignores the mouse (pointer-events:none), so it never gets in the way of a click.
+export const CURSOR = String.raw`(() => {
+  if (window.top !== window || window.__flowsCursor) return;
+  let host = null, root = null;
+  const make = () => {
+    host = document.createElement('div');
+    host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483646';
+    root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = '<style>' +
+      '#c{position:fixed;left:0;top:0;width:22px;height:22px;transition:transform .45s cubic-bezier(.3,.7,.3,1);filter:drop-shadow(0 2px 3px #0007)}' +
+      '#t{position:absolute;left:20px;top:20px;white-space:nowrap;background:#7c3aed;color:#fff;font:12px/1.3 system-ui,sans-serif;padding:3px 8px;border-radius:6px;opacity:0;transition:opacity .2s}' +
+      '#r{position:fixed;border:2px solid #7c3aed;border-radius:8px;box-shadow:0 0 0 4px #7c3aed33;opacity:0;transition:all .3s}' +
+      '.w{position:fixed;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:#7c3aed88;animation:w .55s ease-out forwards}' +
+      '@keyframes w{to{transform:scale(3.5);opacity:0}}' +
+      '</style><div id="r"></div><div id="c"><svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2l15 9-6.5 1.5L8.5 19z" fill="#7c3aed" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><div id="t"></div></div>';
+    let at = { x: innerWidth / 2, y: innerHeight / 2 };
+    try { at = JSON.parse(sessionStorage.getItem('flowsCursor') || 'null') || at; } catch {}
+    root.getElementById('c').style.transform = 'translate(' + at.x + 'px,' + at.y + 'px)';
+    document.documentElement.appendChild(host);
+  };
+  let fade = 0;
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  // Called by Flows before it acts: x, y is the middle of the element, box its edges, click whether to ripple.
+  window.__flowsCursor = async (x, y, box, text, click) => {
+    if (!host || !host.isConnected) make();
+    const [c, t, r] = ['c', 't', 'r'].map((id) => root.getElementById(id));
+    t.textContent = text; t.style.opacity = '1';
+    Object.assign(r.style, { left: box.x - 4 + 'px', top: box.y - 4 + 'px', width: box.width + 8 + 'px', height: box.height + 8 + 'px', opacity: '1' });
+    c.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    try { sessionStorage.setItem('flowsCursor', JSON.stringify({ x, y })); } catch {}
+    await wait(500);
+    if (click) { const w = document.createElement('div'); w.className = 'w'; w.style.left = x + 'px'; w.style.top = y + 'px'; root.appendChild(w); setTimeout(() => w.remove(), 600); await wait(120); }
+    clearTimeout(fade);
+    fade = setTimeout(() => { r.style.opacity = '0'; t.style.opacity = '0'; }, 1200);
+  };
+})();`;
